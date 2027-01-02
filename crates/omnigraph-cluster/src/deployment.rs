@@ -7,10 +7,9 @@
 use super::*;
 use omnigraph::db::{
     GraphCreateReconciliation, PreparedGraphCreate, PreparedSchemaApply, PreparedSchemaSettlement,
-    SchemaApplySettlement,
+    SchemaApplySettlement, SchemaContractDigest, SchemaNonPublicationProof,
 };
-use omnigraph_formats::cluster::deployment_authorization;
-use omnigraph_formats::engine::schema_identity;
+use omnigraph_formats::{Access, cluster::deployment_authorization};
 
 mod execution;
 pub use execution::*;
@@ -233,6 +232,23 @@ pub enum GraphDeploymentResult {
 }
 
 impl GraphDeploymentResult {
+    fn contract(&self) -> Option<&SchemaContractDigest> {
+        match self {
+            Self::Created { contract, .. } | Self::Deleted { contract } => Some(contract),
+            Self::Schema { result } => match result {
+                SchemaApplySettlement::Committed { contract, .. }
+                | SchemaApplySettlement::NoOp { contract, .. }
+                | SchemaApplySettlement::NotPublished {
+                    proof:
+                        SchemaNonPublicationProof::Fence { contract, .. }
+                        | SchemaNonPublicationProof::Occupied { contract, .. },
+                } => Some(contract),
+                SchemaApplySettlement::NoOpRefused | SchemaApplySettlement::Unknown => None,
+            },
+            Self::QueryOnly { .. } | Self::Refused { .. } | Self::NotAttempted => None,
+        }
+    }
+
     fn accepted(&self) -> bool {
         matches!(
             self,
@@ -499,7 +515,7 @@ fn valid_contracts(
         })
 }
 
-fn valid_contract(contract: &omnigraph::db::SchemaContractDigest) -> bool {
+fn valid_contract(contract: &SchemaContractDigest) -> bool {
     authorization::valid_digest(&contract.source_hash)
         && contract
             .schema_ir_hash
@@ -509,12 +525,50 @@ fn valid_contract(contract: &omnigraph::db::SchemaContractDigest) -> bool {
             .schema_identity_domain
             .parse::<Ulid>()
             .is_ok_and(|id| id.to_string() == contract.schema_identity_domain)
-        && schema_identity::FORMAT
-            .admit(
-                omnigraph_formats::Purpose("validate"),
-                contract.schema_identity_version,
-            )
-            .is_ok()
+}
+
+/// An admission stamp writes every retained result, including proofs for
+/// schemas that were never published. Each digest has its own identity.
+fn check_identities(state: &ClusterState, access: Access) -> Result<(), Diagnostic> {
+    let check =
+        |contract: &SchemaContractDigest| gate::identity(access, contract.schema_identity_version);
+    if let Some(contracts) = &state.applied_revision.schema_contracts {
+        contracts.values().try_for_each(check)?;
+    }
+    for receipt in state.deployment_results.iter().flatten() {
+        receipt.base.schema_contracts.values().try_for_each(check)?;
+        receipt
+            .graphs
+            .values()
+            .filter_map(GraphDeploymentResult::contract)
+            .try_for_each(check)?;
+    }
+    if let Some(pending) = &state.outstanding {
+        pending
+            .authorization
+            .base
+            .schema_contracts
+            .values()
+            .try_for_each(check)?;
+        for entry in pending.graphs.values() {
+            if let Some(create) = &entry.create {
+                check(create.desired_contract())?;
+            }
+            if let Some(delete) = &entry.delete {
+                check(&delete.contract)?;
+            }
+            if let Some(intent) = &entry.intent {
+                check(intent.base_contract())?;
+                check(intent.desired_contract())?;
+            }
+            if let GraphDeploymentState::Settled { result } = &entry.state
+                && let Some(contract) = result.contract()
+            {
+                check(contract)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_projection(state: &ClusterState) -> Result<(), Diagnostic> {
@@ -605,12 +659,17 @@ fn validate_projection(state: &ClusterState) -> Result<(), Diagnostic> {
 }
 
 pub(crate) fn validate_state(state: &ClusterState) -> Result<(), Diagnostic> {
+    validate_state_for(state, Access::Read)
+}
+
+pub(crate) fn validate_state_for(state: &ClusterState, access: Access) -> Result<(), Diagnostic> {
     if state.version != ledger::STAMPED {
         return Err(refusal(
             "unsupported_state_version",
             "unsupported cluster ledger version",
         ));
     }
+    check_identities(state, access)?;
     if !state
         .admission_stamp
         .as_ref()

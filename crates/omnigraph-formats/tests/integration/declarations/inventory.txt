@@ -256,26 +256,6 @@ crates/omnigraph-cli/src/managed/auth/renewal.rs#Session [cli.session]
   renewal: Renewal,
 }
 
-crates/omnigraph-cli/src/managed/auth/renewal.rs#SessionV2 [cli.session]
-#[serde(deny_unknown_fields)] struct SessionV2 {
-  version: u8,
-  origin: String,
-  config: provider::Config,
-  identity: Identity,
-  access_token: String,
-  expires_at: String,
-  refresh_token: String,
-  refresh_expires_at: String,
-  state: StateV2,
-}
-
-crates/omnigraph-cli/src/managed/auth/renewal.rs#StateV2 [cli.session]
-#[serde(rename_all = "snake_case")] enum StateV2 {
-  Ready,
-  Pending,
-  LoginRequired,
-}
-
 crates/omnigraph-cli/src/managed/auth/renewal.rs#Unverified [cli.session]
 #[serde(transparent)] struct Unverified(
   Access,
@@ -296,7 +276,7 @@ crates/omnigraph-cli/src/managed/data.rs#Credential [cli.credential]
   expires_at: String,
   kid: String,
   actor: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")] cluster_incarnation: Option<String>,
+  cluster_incarnation: String,
 }
 
 crates/omnigraph-cli/src/managed/lifecycle.rs#Identity [cli.lifecycle]
@@ -321,7 +301,7 @@ crates/omnigraph-cli/src/managed/lifecycle/pending.rs#Pending [cli.lifecycle]
   request_digest: String,
   principal_id: String,
   account_id: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")] owner_profile: Option<String>,
+  owner_profile: String,
   idempotency_key: String,
   #[serde(skip)] fresh: bool,
 }
@@ -338,7 +318,7 @@ crates/omnigraph-cli/src/managed/organization.rs#Operation [cli.organization]
   },
   Send {
     email: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] role: Option<String>,
+    role: String,
   },
   Resend {
     selector: String,
@@ -2224,7 +2204,7 @@ struct ReplayEnvelope {
   scope: ValidationScope,
   catalog: Option<String>,
   plan: BoundPlan,
-  #[serde(default, skip_serializing_if = "Option::is_none")] derivation: Option<Derivation>,
+  #[serde(skip_serializing_if = "Option::is_none")] derivation: Option<Derivation>,
 }
 
 crates/omnigraph-planner/src/validate/replay.rs#ReplayQuery [plan.replay, plan.rules, plan.semantics]

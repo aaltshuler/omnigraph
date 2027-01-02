@@ -5,8 +5,8 @@ use omnigraph_formats::{Format, Purpose};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-pub(crate) struct Header {
-    pub version: u32,
+struct Header {
+    version: u32,
 }
 
 #[derive(Deserialize)]
@@ -125,15 +125,15 @@ mod tests {
     use omnigraph_formats::cli::session;
 
     #[test]
-    fn credentials_refuse_future_versions_without_echoing_the_body() {
-        let err = check(
-            br#"{"access_token":"secret","version":17}"#,
-            &session::FORMAT,
-            "restore",
-        )
-        .unwrap_err();
-        assert!(err.contains("cli.session version 17") && err.contains("reads 2"));
-        assert!(!err.contains("secret"));
+    fn credentials_refuse_retired_and_future_versions_without_echoing_the_body() {
+        for version in [2, 17] {
+            let raw = format!(r#"{{"access_token":"secret","version":{version}}}"#);
+            let err = check(raw.as_bytes(), &session::FORMAT, "restore").unwrap_err();
+            assert!(
+                err.contains(&format!("cli.session version {version}")) && err.contains("reads 3.")
+            );
+            assert!(!err.contains("secret"));
+        }
         for invalid in [
             r#"{"version":2,"version":17}"#,
             r#"{"version":"secret"}"#,

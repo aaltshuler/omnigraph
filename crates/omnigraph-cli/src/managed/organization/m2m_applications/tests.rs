@@ -220,7 +220,7 @@ async fn format_specimen_binding_and_organization_journals() {
     AUTH.scope(Some(profile), async {
         let operation = Operation::Send {
             email: "operator@example.test".into(),
-            role: Some("reader".into()),
+            role: "reader".into(),
         };
         let invitation = resolve(&api, &operation).await.unwrap();
         let request = Request::Delete {

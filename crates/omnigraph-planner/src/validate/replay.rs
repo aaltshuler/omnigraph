@@ -13,7 +13,7 @@ use omnigraph_formats::{
     Purpose,
     engine::{replay, rules, semantics},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::budget::Budget;
 use super::subset::Derivation;
@@ -53,11 +53,14 @@ pub struct ReplayQuery {
 }
 
 /// A saved plan with everything replay needs to accept it again.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Only a fresh run or an admitted envelope can supply the version fields.
+/// Direct JSON deserialization uses [`ValidationLimits::DEFAULT`]. To choose
+/// the evidence budget, call [`decode_replay`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReplayEnvelope {
-    pub replay_version: u32,
-    pub rules_version: u32,
-    pub semantics_version: u32,
+    replay_version: u32,
+    rules_version: u32,
+    semantics_version: u32,
     pub query: ReplayQuery,
     /// The scope the plan was accepted under; replay must reach it again.
     pub scope: ValidationScope,
@@ -67,8 +70,17 @@ pub struct ReplayEnvelope {
     pub catalog: Option<String>,
     pub plan: BoundPlan,
     /// The checked derivation of a member of the exact fragment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub derivation: Option<Derivation>,
+}
+
+impl<'de> Deserialize<'de> for ReplayEnvelope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Reuse admission on the original JSON, preserving duplicate fields.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        decode_replay(raw.get().as_bytes(), ValidationLimits::DEFAULT)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 /// The versions of an envelope, read before anything else is decoded.
@@ -84,6 +96,18 @@ struct RuleHeader {
 }
 
 impl ReplayEnvelope {
+    pub fn replay_version(&self) -> u32 {
+        self.replay_version
+    }
+
+    pub fn rules_version(&self) -> u32 {
+        self.rules_version
+    }
+
+    pub fn semantics_version(&self) -> u32 {
+        self.semantics_version
+    }
+
     /// The envelope of an accepted run: its query, its bound plan, the scope
     /// its acceptance reached and the schema it was accepted under.
     pub fn new(
@@ -205,8 +229,27 @@ pub fn decode_replay(
             reason: format!("missing or malformed replay rules header ({error})"),
         })?;
     admit_rule_versions(children.rules_version, children.semantics_version)?;
-    serde_json::from_slice(bytes).map_err(|error| ReplayRefusal::InvalidEvidence {
-        reason: format!("the replay envelope does not decode: {error}"),
+    #[derive(Deserialize)]
+    struct Body {
+        query: ReplayQuery,
+        scope: ValidationScope,
+        catalog: Option<String>,
+        plan: BoundPlan,
+        derivation: Option<Derivation>,
+    }
+    let body: Body =
+        serde_json::from_slice(bytes).map_err(|error| ReplayRefusal::InvalidEvidence {
+            reason: format!("the replay envelope does not decode: {error}"),
+        })?;
+    Ok(ReplayEnvelope {
+        replay_version: header.replay_version,
+        rules_version: children.rules_version,
+        semantics_version: children.semantics_version,
+        query: body.query,
+        scope: body.scope,
+        catalog: body.catalog,
+        plan: body.plan,
+        derivation: body.derivation,
     })
 }
 
@@ -218,7 +261,7 @@ pub fn accept_replay(
     envelope: ReplayEnvelope,
     input: &AcceptInput<'_>,
 ) -> Result<AcceptedBoundPlan, ReplayRefusal> {
-    // A typed envelope may have been constructed or edited after decoding.
+    // Check the replay purpose again at the execution boundary.
     admit_replay_version(envelope.replay_version)?;
     admit_rule_versions(envelope.rules_version, envelope.semantics_version)?;
     let catalog = catalog_digest(input.catalog);
@@ -293,11 +336,24 @@ mod tests {
 
     #[test]
     fn an_envelope_reads_back_equal() {
-        let bytes = envelope().to_bytes();
-        let decoded = decode_replay(&bytes, ValidationLimits::DEFAULT).unwrap();
-        assert_eq!(decoded.query, envelope().query);
-        assert_eq!(decoded.scope, ValidationScope::ExactSubset);
-        assert_eq!(decoded.derivation, Some(Derivation::default()));
+        let mut saved = envelope();
+        for derivation in [Some(Derivation::default()), None] {
+            saved.derivation = derivation;
+            let bytes = saved.to_bytes();
+            let value = serde_json::to_value(&saved).unwrap();
+            assert_eq!(
+                value.get("derivation").is_some(),
+                saved.derivation.is_some()
+            );
+            assert_eq!(
+                decode_replay(&bytes, ValidationLimits::DEFAULT).unwrap(),
+                saved
+            );
+            assert_eq!(
+                serde_json::from_value::<ReplayEnvelope>(value).unwrap(),
+                saved
+            );
+        }
     }
 
     /// The byte limit refuses before anything is decoded, so even bytes that
@@ -340,12 +396,15 @@ mod tests {
         ] {
             let mut value = serde_json::to_value(envelope()).unwrap();
             value[field] = serde_json::json!(unsupported);
+            let bytes = serde_json::to_vec(&value).unwrap();
+            let direct = serde_json::from_slice::<ReplayEnvelope>(&bytes)
+                .expect_err("an obsolete envelope must not deserialize and be saved again");
+            assert!(direct.to_string().contains(field), "{direct}");
             value["plan"] = serde_json::json!("not a plan");
-            let refusal = decode_replay(
-                &serde_json::to_vec(&value).unwrap(),
-                ValidationLimits::DEFAULT,
-            )
-            .unwrap_err();
+            let bytes = serde_json::to_vec(&value).unwrap();
+            let refusal = decode_replay(&bytes, ValidationLimits::DEFAULT).unwrap_err();
+            let direct = serde_json::from_slice::<ReplayEnvelope>(&bytes).unwrap_err();
+            assert_eq!(direct.to_string(), refusal.to_string());
             assert!(
                 matches!(&refusal, ReplayRefusal::ReplanRequired { reason } if reason.contains(field)),
                 "{refusal:?}"
@@ -355,6 +414,17 @@ mod tests {
             decode_replay(br#"{"plan": {}}"#, ValidationLimits::DEFAULT).unwrap_err(),
             ReplayRefusal::ReplanRequired { .. }
         ));
+        let mut value = serde_json::to_value(envelope()).unwrap();
+        value["plan"]["bound_plan_version"] = serde_json::json!(u32::MAX);
+        value["plan"]["body"] = serde_json::json!("not a plan");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let direct = serde_json::from_slice::<ReplayEnvelope>(&bytes).unwrap_err();
+        assert!(
+            direct
+                .to_string()
+                .contains("unsupported bound plan version"),
+            "{direct}"
+        );
         let mut value = serde_json::to_value(envelope()).unwrap();
         value["plan"] = serde_json::json!("not a plan");
         assert!(matches!(

@@ -49,7 +49,7 @@ location = 'Operator("keychain credential:<sha256>")'
 locator = 'Json("version")'
 lifetime = 'Rewritten'
 width = 'u8'
-readers.2 = ["restore"]
+readers.3 = ["restore"]
 
 ["cli.session_index"]
 location = 'Operator("keychain origin")'

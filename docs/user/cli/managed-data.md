@@ -116,11 +116,12 @@ failure keeps its own exit status. Both stages can report `wait_for_renewal`, so
 `recovery.action` to choose the next step. A secure-store failure is reported
 as such, and the saved sign-in keeps the newest tokens the store accepted.
 
-Use an upgraded CLI consistently for a profile. This release reads sessions
-saved by earlier releases and saves them in a new format at their next renewal
-or login; earlier releases refuse that format rather than misread it. Before
-deliberately downgrading, log out using the newer binary, then sign in with
-the older one. Cache contents are never silently deleted.
+This CLI accepts only saved human sessions in format 3. Before switching
+between formats, finish pending operations and run `omnigraph logout --profile NAME`
+with the CLI that saved the session for each affected organization. Then run
+`omnigraph login --profile NAME` with the replacement CLI. This applies in both
+directions. If you already switched, use the original binary to log out.
+An incompatible session stays intact, even when the new CLI tries to log out.
 
 Data credentials belong to the selected profile and resource binding,
 including endpoint and incarnation. They remain separate from control sessions;
@@ -195,8 +196,10 @@ See Apple's [code identity requirements](https://developer.apple.com/documentati
 
 ## Clear a credential
 
-`cluster token --target production --clear` forgets that cluster's persistent local data
-entry independently of its control session. Do not combine `--clear` with
+An unreadable or unsupported cached data credential blocks issuance, including
+explicit `cluster token` requests. To discard just that cluster's local data
+credential, run `omnigraph cluster token --target production --clear`.
+This preserves the control session. Do not combine `--clear` with
 `--graph` or `--ttl`. Clearing is not server revocation: copies remain usable
 until expiry or signing-key retirement. `logout --profile work` clears the
 selected local session and its derived data cache, then requests provider-session revocation;

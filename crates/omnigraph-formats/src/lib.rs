@@ -79,6 +79,7 @@ impl Format {
     }
 }
 
+// Each version needs a current writer. A read-only version is retired.
 // Declare each number once. The named constants can be used in patterns,
 // array lengths and other const contexts in the consuming crates. A u8
 // locator keeps its width in owner code and widens only in the inventory.
@@ -88,7 +89,7 @@ macro_rules! formats {
     ($(
         $module:ident($id:literal, $owner:literal, $location:expr, $locator:expr, $lifetime:ident $(,)?) {
             $($name:ident $(: $width:ident)? = $number:expr =>
-                [$($read:literal),* $(,)?], [$($write:literal),* $(,)?], [$($evidence:expr),+ $(,)?];
+                [$($read:literal),* $(,)?], [$($write:literal),+ $(,)?], [$($evidence:expr),+ $(,)?];
             )+
         }
     )+) => {

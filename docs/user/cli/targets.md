@@ -324,10 +324,11 @@ saved these on first use even for server tokens from environment variables. The 
 version 2 bindings under `$OMNIGRAPH_HOME/auth-state/`. The YAML still uses `version: 1`.
 `config validate` can succeed even when credential resolution refuses the saved bindings.
 
-Keep the original home, configuration, credentials, keys and journals together. Use the original CLI
-to finish renames and verify uncertain writes with the original principal. For managed operations,
-check `cluster operation ID --profile NAME` or recover the original idempotency key. If the outcome
-is unclear, stop. Never discard evidence, switch homes or submit a new request to bypass uncertainty.
+Keep the original home, configuration, credentials, keys and journals together. Finish renames and
+verify writes with the original CLI and principal. Check `cluster operation ID --profile NAME` or
+recover the original key. If unsure, stop. Never discard evidence, switch homes or submit a new
+request to bypass uncertainty. Once settled, [log out with the original CLI](managed-data.md#cached-access-and-routing)
+before changing session formats. A new home still uses the OS keychain.
 
 The current CLI does not import old folder contexts or lifecycle journals. An earlier
 `config recover-operations` could leave files in the project and original operator home.

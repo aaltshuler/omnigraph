@@ -316,10 +316,10 @@ struct Submission<'a> {
     tombstone: bool,
 }
 
-#[derive(Deserialize)]
 struct PrincipalIdentity {
     principal_id: String,
     account_id: String,
+    owner_profile: String,
 }
 
 fn principal(api: &Api) -> Result<PrincipalIdentity> {
@@ -327,6 +327,7 @@ fn principal(api: &Api) -> Result<PrincipalIdentity> {
     Ok(PrincipalIdentity {
         principal_id: selected.principal_id.clone(),
         account_id: selected.account_id.clone(),
+        owner_profile: crate::operator_routing::journal_owner().ok_or_else(pending::failure)?,
     })
 }
 
@@ -624,6 +625,7 @@ mod tests {
             let principal = PrincipalIdentity {
                 principal_id: "principal-original".to_owned(),
                 account_id: "org_original".to_owned(),
+                owner_profile: "profile:original".to_owned(),
             };
             let request = json!({"name":"original"});
             let mut delivered = Vec::new();

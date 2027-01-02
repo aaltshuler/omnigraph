@@ -60,6 +60,11 @@ macros outside the scan's grammar still need tests in the owning crate.
 Run `cargo test --locked -p omnigraph-formats` to check the inventory and
 the generated table.
 
+For Rust replay clients, read the stamps with `ReplayEnvelope::replay_version()`,
+`rules_version()` and `semantics_version()`. JSON deserialization checks all
+three and the nested plan using `ValidationLimits::DEFAULT`. Call
+`decode_replay` to select a different evidence budget.
+
 ## Current storage contract
 
 The graph catalog accepts only stamp **20**. Fresh initialization writes
@@ -127,7 +132,7 @@ transfer its commit history, other branches or schema identity. Consult the
 | Cluster ledger, including inspection | 5 | Refuse before using the applied state |
 | Prepared graph creation claim | 3 with an attempt id and matching token | Leave the claim and root untouched |
 | Operator credential bindings | 2 | Refuse the old file without importing it |
-| CLI human session (OS keychain) | 3, and 2 read and saved as 3 at its next write | Refuse before reading a token; an earlier release refuses 3 |
+| CLI human session (OS keychain) | 3 | Leave the session intact. [Log out with its writer](../user/cli/managed-data.md#cached-access-and-routing) before switching formats. |
 
 There is no offline upgrade command. Resolve pending work with its owning
 release before exporting. The [registry](../../crates/omnigraph-formats/README.md)
@@ -192,8 +197,11 @@ npm and PyPI respectively. Do not document
 Use a separate [registry row](../../crates/omnigraph-formats/src/lib.rs)
 for each independently versioned encoding, including nested records
 and issued artifacts. Name the owner, the lifetime and the exact purposes
-that read or write each version. Record writer evidence and test the real
-reader with incompatible inputs before it interprets the body or acts on it.
+that read or write each version. Each version must have a current writer.
+The carrier checks compare every reader and purpose against the pin in both
+directions. Record writer evidence and test the real reader with incompatible
+inputs before it interprets the body or acts on it. Keep retired samples used
+for refusal tests outside the current writer specimens.
 
 A number names one meaning for good. Take one that no build has written,
 a build of an unmerged branch included, and never reuse one, so a format's

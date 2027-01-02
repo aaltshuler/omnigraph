@@ -152,8 +152,7 @@ struct Credential {
     expires_at: String,
     kid: String,
     actor: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cluster_incarnation: Option<String>,
+    cluster_incarnation: String,
 }
 
 /// Parsed only to reject mismatched issuance/cache metadata, never to select
@@ -244,7 +243,7 @@ impl Credential {
         if claims.iss != issuer
             || claims.account_id != context.organization_id
             || claims.cluster_id != self.cluster_id
-            || self.cluster_incarnation.as_deref() != Some(claims.cluster_incarnation.as_str())
+            || self.cluster_incarnation != claims.cluster_incarnation
             || claims.cluster_incarnation != context.incarnation
             || claims.aud != format!("urn:omnigraph:data:{}", self.cluster_id)
             || self.actor != format!("principal:{}", claims.sub)
@@ -328,8 +327,10 @@ async fn mint_for_principal(
     ttl: u64,
     expected_principal: Option<&str>,
 ) -> Result<Value> {
-    // Fail early if the platform cannot access its credential store.
-    let _ = store.get(&key(context))?;
+    // Explicit issuance can replace an expired credential, but must not
+    // overwrite a record owned by an incompatible CLI.
+    let _lock = cache_lock(store, context).await?;
+    let _ = read_cache(store, context)?;
     let credential = issue_for_principal(store, context, api, ttl, expected_principal).await?;
     let mut metadata = credential.metadata();
     auth::scrub_value(&mut metadata, &credential.token);
@@ -389,12 +390,10 @@ async fn issue_for_principal(
         expires_at: string("expires_at")?,
         kid: string("kid")?,
         actor: string("actor")?,
-        cluster_incarnation: Some(
-            body["meta"]["incarnation"]
-                .as_str()
-                .ok_or_else(Failure::protocol)?
-                .to_owned(),
-        ),
+        cluster_incarnation: body["meta"]["incarnation"]
+            .as_str()
+            .ok_or_else(Failure::protocol)?
+            .to_owned(),
     };
     credential.validate(context)?;
     if expected_principal.is_some_and(|id| credential.actor != format!("principal:{id}")) {
@@ -483,27 +482,51 @@ async fn token_with_store(
     mint(store, context, &api, ttl.unwrap_or(3600)).await
 }
 
+// Take the cluster cache lock before any control renewal inside issuance.
+async fn cache_lock(store: &impl Store, context: &Context) -> Result<Option<auth::LockGuard>> {
+    if store.persistent() {
+        Ok(Some(
+            auth::cache_lock(&format!("data:{}", key(context))).await?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_cache(store: &impl Store, context: &Context) -> Result<Option<Credential>> {
+    store
+        .get(&key(context))?
+        .as_deref()
+        .map(decode_credential)
+        .transpose()
+}
+
 fn decode_credential(raw: &str) -> Result<Credential> {
+    let malformed = || {
+        Failure::refused(
+            "data_credential_invalid",
+            "the cached data credential is unreadable; preserve it and restore a valid record",
+        )
+    };
+    if raw.len() > MAX_CREDENTIAL {
+        return Err(malformed());
+    }
     crate::local_record::check(
         raw.as_bytes(),
         &omnigraph_formats::cli::credential::FORMAT,
         "lookup",
     )
     .map_err(|detail| Failure::refused("data_credential_invalid", &detail))?;
-    serde_json::from_str(raw).map_err(|_| invalid())
+    serde_json::from_str(raw).map_err(|_| malformed())
 }
 
 fn load_credential(store: &impl Store, context: &Context) -> Result<Credential> {
-    let raw = store.get(&key(context))?.ok_or_else(|| {
+    let credential = read_cache(store, context)?.ok_or_else(|| {
         Failure::refused(
             "data_credential_required",
             "no data credential is cached for this cluster; run cluster token --target NAME",
         )
     })?;
-    if raw.len() > MAX_CREDENTIAL {
-        return Err(invalid());
-    }
-    let credential: Credential = decode_credential(&raw)?;
     credential.validate(context)?;
     Ok(credential)
 }
@@ -689,18 +712,8 @@ async fn acquire_resource(
             if !store.persistent() && expected.is_none() {
                 return Err(Failure::protocol());
             }
-            // A cluster cache lock serializes independent CLI invocations. The
-            // control credential lock is acquired only inside this one.
-            let _lock = if store.persistent() {
-                Some(auth::cache_lock(&format!("data:{}", key(context))).await?)
-            } else {
-                None
-            };
-            if let Some(raw) = store.get(&key(context))? {
-                if raw.len() > MAX_CREDENTIAL {
-                    return Err(invalid());
-                }
-                let saved: Credential = decode_credential(&raw)?;
+            let _lock = cache_lock(store, context).await?;
+            if let Some(saved) = read_cache(store, context)? {
                 match saved.validate(context) {
                     Ok(()) => {
                         if expected
@@ -775,23 +788,15 @@ pub(crate) async fn forget_refused(binding: &super::Binding, refused_token: &str
         ),
         None => ResourceStore::Persistent(&auth::DATA_STORE),
     };
-    let _lock = if store.persistent() {
-        Some(auth::cache_lock(&format!("data:{}", key(&context))).await?)
-    } else {
-        None
-    };
+    let _lock = cache_lock(&store, &context).await?;
     remove_refused(&store, &context, refused_token)
 }
 
 fn remove_refused(store: &impl Store, context: &Context, refused_token: &str) -> Result<()> {
-    if let Some(raw) = store.get(&key(context))? {
-        if raw.len() > MAX_CREDENTIAL {
-            return Err(invalid());
-        }
-        let credential: Credential = decode_credential(&raw)?;
-        if credential.token == refused_token {
-            store.remove(&key(context))?;
-        }
+    if let Some(credential) = read_cache(store, context)?
+        && credential.token == refused_token
+    {
+        store.remove(&key(context))?;
     }
     Ok(())
 }

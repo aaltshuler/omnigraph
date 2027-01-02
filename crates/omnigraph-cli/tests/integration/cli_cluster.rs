@@ -880,6 +880,31 @@ fn managed_lifecycle_pending_is_principal_bound_across_session_renewal() {
         mutations[1].headers["idempotency-key"]
     );
     assert!(!path.exists());
+
+    // A crash can leave both files. A pending retry must be able to record
+    // the result before it submits the same key to the service again.
+    let accepted_path = lifecycle_record(temp.path(), &api.origin, "accepted-lifecycle.json");
+    let accepted = fs::read(&accepted_path).unwrap();
+    fs::write(&path, &pending).unwrap();
+    for field in ["version", "owner_profile"] {
+        let mut history: Value = serde_json::from_slice(&accepted).unwrap();
+        let request = &mut history[0]["request"];
+        if field == "version" {
+            request["version"] = Value::from(99);
+        } else {
+            request.as_object_mut().unwrap().remove(field);
+        }
+        let bytes = serde_json::to_vec(&history).unwrap();
+        fs::write(&accepted_path, &bytes).unwrap();
+        let output = invoke("og_fixture_renewed_session");
+        assert_eq!(api.workflow_requests().len(), mutations.len(), "{field}");
+        assert_eq!(
+            parse_stdout_json(&output)["type"],
+            "lifecycle_record_failed"
+        );
+        assert_eq!(fs::read(&path).unwrap(), pending);
+        assert_eq!(fs::read(&accepted_path).unwrap(), bytes);
+    }
     api.assert_complete();
 }
 
@@ -4793,6 +4818,8 @@ fn managed_organization_refuses_invalid_targets_and_retired_grants_before_extern
             "invitations",
             "send",
             "bad\n@example.com",
+            "--role",
+            "member",
             "--idempotency-key",
             "key",
         ],
@@ -5157,88 +5184,57 @@ fn managed_organization_resolves_members_once_and_retains_exact_role_and_offboar
 }
 
 #[test]
-fn managed_organization_preserves_archived_roleless_invitations_without_new_sends() {
-    for uncertain in [false, true] {
-        let temp = tempdir().unwrap();
-        let receipt = serde_json::json!({"data":{"organization_id":"account-one","action":"send","invitation":team_invitation("pending")},"meta":{}});
-        let mut archived = receipt.clone();
-        archived["data"]["invitation"]
-            .as_object_mut()
-            .unwrap()
-            .remove("role");
-        let replay = if uncertain {
-            IntentReply::json(
-                409,
-                serde_json::json!({"type":"team_operation_uncertain","detail":"retain original request"}),
-            )
-        } else {
-            IntentReply::json(200, archived.clone())
-        };
-        let api = lifecycle_fixture(vec![IntentReply::json(200, receipt), replay]);
-        let arguments = [
-            "invitations",
-            "send",
-            "avery@example.com",
-            "--idempotency-key",
-            "saved-key",
-            "--json",
-        ];
-        output_success(
-            organization_cli(temp.path(), &api.origin)
-                .args(arguments)
-                .args(["--role", "member"]),
-        );
-        // Reproduce the exact pre-role custody format, without inventing a role
-        // for an invitation that may already have been sent by an older CLI.
-        let path = organization_record(temp.path());
-        let mut records: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        records[0]["operation"]
-            .as_object_mut()
-            .unwrap()
-            .remove("role");
-        records[0]["request"]["body"]
-            .as_object_mut()
-            .unwrap()
-            .remove("role");
-        let original = serde_json::to_vec(&records).unwrap();
-        fs::write(&path, &original).unwrap();
-        let output = organization_cli(temp.path(), &api.origin)
+fn managed_organization_refuses_roleless_invitations_without_replay_or_rewrite() {
+    let temp = tempdir().unwrap();
+    let receipt = serde_json::json!({"data":{"organization_id":"account-one","action":"send","invitation":team_invitation("pending")},"meta":{}});
+    let api = lifecycle_fixture(vec![IntentReply::json(200, receipt)]);
+    let arguments = [
+        "invitations",
+        "send",
+        "avery@example.com",
+        "--idempotency-key",
+        "saved-key",
+        "--json",
+    ];
+    output_success(
+        organization_cli(temp.path(), &api.origin)
             .args(arguments)
-            .output()
-            .unwrap();
-        if uncertain {
-            assert!(!output.status.success());
-            assert_eq!(
-                parse_stdout_json(&output)["type"],
-                "team_operation_uncertain"
-            );
-        } else {
-            assert!(output.status.success(), "{output:?}");
-            assert_eq!(parse_stdout_json(&output), archived);
-        }
-        assert_eq!(
-            api.workflow_requests()[1].body,
-            records[0]["request"]["body"]
-        );
-        assert!(api.workflow_requests()[1].body.get("role").is_none());
-        assert_eq!(fs::read(&path).unwrap(), original);
+            .args(["--role", "member"]),
+    );
+    // The original request may already have sent an invitation. Never supply
+    // a role on its behalf, or replay the roleless request.
+    let path = organization_record(temp.path());
+    let mut records: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    records[0]["operation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("role");
+    records[0]["request"]["body"]
+        .as_object_mut()
+        .unwrap()
+        .remove("role");
+    let original = serde_json::to_vec(&records).unwrap();
+    fs::write(&path, &original).unwrap();
+    for key in ["saved-key", "fresh-key"] {
+        let mut retry = arguments;
+        retry[4] = key;
         let changed = output_failure(
             organization_cli(temp.path(), &api.origin)
-                .args(arguments)
+                .args(retry)
                 .args(["--role", "member"]),
         );
         assert_eq!(
             parse_stdout_json(&changed)["type"],
-            "organization_request_conflict"
+            "organization_record_failed"
         );
-        let mut fresh = arguments;
-        fresh[4] = "fresh-key";
-        let missing = output_failure(organization_cli(temp.path(), &api.origin).args(fresh));
-        assert_eq!(parse_stdout_json(&missing)["type"], "role_required");
-        assert_eq!(api.workflow_requests().len(), 2);
+        let missing = output_failure(organization_cli(temp.path(), &api.origin).args(retry));
+        let refusal = parse_stdout_json(&missing);
+        assert_eq!(refusal["type"], "role_required");
+        assert_eq!(refusal["idempotency_key"], key);
+        assert_eq!(api.workflow_requests().len(), 1);
         assert_eq!(fs::read(&path).unwrap(), original);
-        api.assert_complete();
     }
+    api.assert_complete();
 }
 
 #[test]

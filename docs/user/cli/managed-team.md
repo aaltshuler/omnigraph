@@ -199,9 +199,9 @@ A role-change receipt distinguishes a verified update from an uncertain
 provider outcome. An uncertain result exits 3 and shows the last verified
 roles and permissions; it does not claim that the requested role took effect.
 
-If an older CLI saved an invitation without a role, repeat its original
-arguments and key to retrieve the saved result or uncertainty. The CLI preserves
-that request unchanged; a new invitation always requires `--role`.
+A saved invitation without a role blocks organization writes. Use the original
+CLI, arguments and key to check the outcome before [switching operator homes](targets.md#upgrade-from-the-old-format).
+Keep the original journal intact. Supplying a role would change the request.
 
 A partial offboard result stays partial on replay. Inspect the current provider
 state and retained receipt before preparing a new request for remaining cleanup.

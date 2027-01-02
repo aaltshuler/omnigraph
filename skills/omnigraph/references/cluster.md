@@ -223,7 +223,8 @@ changing any target or directory. Delete/undo require the selected cluster;
 
 Lifecycle pending and accepted identities live under the operator home's
 `lifecycle/`, partitioned by API and organization. Retry an uncertain request
-with the same principal, exact arguments and key. Accepted history is bounded;
+with the same profile, principal, exact arguments and key. An explicit key
+cannot recover a journal entry without a profile owner. Accepted history is bounded;
 full custody refuses instead of evicting evidence. Preserve old journals.
 Reconcile unresolved requests with the original CLI, principal and key.
 This CLI does not import old folder records.
@@ -233,6 +234,8 @@ submitted mutations. Credential issuance grants connectivity, not graph
 permissions; applied Cedar policy remains authoritative. `cluster token --target
 production` administers the cached credential explicitly; `--ttl` requests a
 lifetime the service may shorten, and `expires_at` reports the one it issued.
+An incompatible cache blocks issuance. Use `cluster token --target production --clear`
+only to intentionally discard that local data credential.
 
 ## Serving and references
 

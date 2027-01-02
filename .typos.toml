@@ -7,6 +7,7 @@ ignore-hidden = false # workflows, issue templates and .cargo/ hold prose too
 extend-exclude = [
   ".git/",
   "crates/omnigraph-formats/specimens/**/*.json", # exact writer bytes include base64 tokens and random ids
+  "crates/omnigraph-formats/tests/fixtures/cli.session-v2.json", # retired writer bytes include the same base64 test token
   ".typos.toml", # names the tokens it exempts
 ]
 

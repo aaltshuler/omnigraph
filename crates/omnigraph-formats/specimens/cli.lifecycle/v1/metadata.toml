@@ -1,7 +1,7 @@
-writer = "pr-1735"
-input = "Prepare a create request with key-one in an empty directory"
-expected = "Resume the pending request under the same principal and key"
+writer = "a1a87a375e4bf2da94a8b2efbb6d8f25baf44a10"
+input = "Prepare a create request with key-one under the work profile"
+expected = "Resume the pending request under the same profile, principal and key"
 varying = "none"
 
 [files]
-"body.json" = "515c5d7e56f6ad59843aab32dbfce56413a2bd63fc2cfbbc175e966600df96c6"
+"body.json" = "0bdca7ff8f9c697a6a08a1d75926dbb33e02e93c365c8fa1f2573756ab44de39"

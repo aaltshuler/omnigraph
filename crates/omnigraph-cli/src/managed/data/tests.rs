@@ -1081,7 +1081,7 @@ fn identity_credential(context: &Context, endpoint: &str) -> Credential {
             .unwrap(),
         kid,
         actor: "principal:alice".into(),
-        cluster_incarnation: Some("incarnation-a".into()),
+        cluster_incarnation: "incarnation-a".into(),
     }
 }
 
@@ -1476,16 +1476,16 @@ async fn identity_issuance_rejects_wrong_profile_and_authority_without_cache_rep
         });
         crate::operator_routing::test_transport_scope(&[&cp.origin], async {
             let store = MemoryStore::default();
-            store.put(&key(&context), "existing-credential").unwrap();
+            let mut previous = credential(&context, "https://data.example");
+            expire_identity(&mut previous);
+            save(&store, &context, &previous);
+            let before = store.get(&key(&context)).unwrap();
             let api = Api::new(cp.origin.clone(), Some("control-session".into())).unwrap();
             assert!(
                 mint(&store, &context, &api, 3600).await.is_err(),
                 "accepted {field}"
             );
-            assert_eq!(
-                store.get(&key(&context)).unwrap().as_deref(),
-                Some("existing-credential")
-            );
+            assert_eq!(store.get(&key(&context)).unwrap(), before);
             cp.assert_complete();
         })
         .await;
@@ -2350,6 +2350,35 @@ async fn token_bootstrap_reports_endpoint_without_configuring_a_data_destination
     crate::operator_routing::test_transport_scope(&[&issuer.origin], async {
         let store = MemoryStore::default();
         let api = Api::new(issuer.origin.clone(), Some("control-token".into())).unwrap();
+        for version in [1, 3] {
+            let original = json!({"version":version,"token":{"secret":"private"}}).to_string();
+            store.put(&key(&context), &original).unwrap();
+            let error = mint(&store, &context, &api, 3600).await.unwrap_err();
+            assert_eq!(error.body["type"], "data_credential_invalid");
+            assert!(
+                error.body["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cli.credential")
+            );
+            assert!(!error.body.to_string().contains("private"));
+            assert!(issuer.requests().is_empty());
+            assert_eq!(store.get(&key(&context)).unwrap().unwrap(), original);
+        }
+        let mut previous = credential(&context, "https://issued.example");
+        expire_identity(&mut previous);
+        let mut unbound = serde_json::to_value(&previous).unwrap();
+        unbound
+            .as_object_mut()
+            .unwrap()
+            .remove("cluster_incarnation");
+        let original = unbound.to_string();
+        store.put(&key(&context), &original).unwrap();
+        let error = mint(&store, &context, &api, 3600).await.unwrap_err();
+        assert_eq!(error.body["type"], "data_credential_invalid");
+        assert!(issuer.requests().is_empty());
+        assert_eq!(store.get(&key(&context)).unwrap().unwrap(), original);
+        save(&store, &context, &previous);
         let result = mint(&store, &context, &api, 3600).await.unwrap();
         assert_eq!(result["data"]["endpoint"], "https://issued.example");
         assert!(context.endpoint.is_none());

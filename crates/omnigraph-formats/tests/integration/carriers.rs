@@ -2,6 +2,7 @@
 //! Removing a use requires an explicit change to the pin. A lock owner
 //! must always contend on the same key.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -38,21 +39,30 @@ fn retained(row: &Format, pin: &toml::Value) -> Result<(), String> {
         .get("readers")
         .and_then(toml::Value::as_table)
         .ok_or_else(|| format!("{}: missing retained readers", row.id))?;
+    let mut actual: BTreeSet<_> = row
+        .versions
+        .iter()
+        .flat_map(|version| {
+            version
+                .read_by
+                .iter()
+                .map(|purpose| (version.number, purpose.0))
+        })
+        .collect();
     for (number, purposes) in readers {
         let number: u32 = number.parse().unwrap();
         for purpose in purposes.as_array().unwrap() {
             let name = purpose.as_str().unwrap();
-            if !row
-                .versions
-                .iter()
-                .any(|v| v.number == number && v.read_by.iter().any(|p| p.0 == name))
-            {
+            if !actual.remove(&(number, name)) {
                 return Err(format!(
                     "{}: lost retained v{number} reader for {name}",
                     row.id
                 ));
             }
         }
+    }
+    if let Some((number, name)) = actual.first() {
+        return Err(format!("{}: unpinned v{number} reader for {name}", row.id));
     }
     Ok(())
 }

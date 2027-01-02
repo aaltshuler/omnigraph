@@ -33,6 +33,13 @@ fn a_lock_cannot_move_or_lose_a_current_reader() {
         versions: &lock.versions[1..],
         ..*lock
     };
+    let mut incomplete = pin.clone();
+    incomplete["readers"].as_table_mut().unwrap().remove("3");
+    assert!(
+        retained(lock, &incomplete)
+            .unwrap_err()
+            .contains("unpinned v3 reader")
+    );
     for (row, problem) in [
         (moved, "location"),
         (renamed, "locator"),

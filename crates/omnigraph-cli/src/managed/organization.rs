@@ -27,8 +27,7 @@ enum Operation {
     },
     Send {
         email: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        role: Option<String>,
+        role: String,
     },
     Resend {
         selector: String,
@@ -39,7 +38,7 @@ enum Operation {
 }
 
 impl Operation {
-    fn from_command(command: &OrganizationCommand) -> Option<(Self, &str)> {
+    fn from_command(command: &OrganizationCommand) -> Option<(Result<Self>, &str)> {
         Some(match command {
             OrganizationCommand::Members {
                 command:
@@ -49,14 +48,14 @@ impl Operation {
                         idempotency_key,
                     },
             } => (
-                Self::Set {
+                Ok(Self::Set {
                     selector: selector.clone(),
                     roles: {
                         let mut roles = roles.clone();
                         roles.sort();
                         roles
                     },
-                },
+                }),
                 idempotency_key,
             ),
             OrganizationCommand::Members {
@@ -67,10 +66,10 @@ impl Operation {
                         idempotency_key,
                     },
             } => (
-                Self::Offboard {
+                Ok(Self::Offboard {
                     selector: selector.clone(),
                     expected_membership: expected_membership.clone(),
-                },
+                }),
                 idempotency_key,
             ),
             OrganizationCommand::Invitations {
@@ -81,10 +80,12 @@ impl Operation {
                         idempotency_key,
                     },
             } => (
-                Self::Send {
-                    email: email.clone(),
-                    role: role.clone(),
-                },
+                role.as_ref()
+                    .map(|role| Self::Send {
+                        email: email.clone(),
+                        role: role.clone(),
+                    })
+                    .ok_or_else(|| Failure::refused("role_required", "invitations require --role")),
                 idempotency_key,
             ),
             OrganizationCommand::Invitations {
@@ -94,9 +95,9 @@ impl Operation {
                         idempotency_key,
                     },
             } => (
-                Self::Resend {
+                Ok(Self::Resend {
                     selector: selector.clone(),
-                },
+                }),
                 idempotency_key,
             ),
             OrganizationCommand::Invitations {
@@ -106,9 +107,9 @@ impl Operation {
                         idempotency_key,
                     },
             } => (
-                Self::Revoke {
+                Ok(Self::Revoke {
                     selector: selector.clone(),
-                },
+                }),
                 idempotency_key,
             ),
             _ => return None,
@@ -151,7 +152,7 @@ impl Operation {
                 email: address,
                 role,
             } => {
-                if role.as_deref().is_some_and(|role| !role_slug(role)) {
+                if !role_slug(role) {
                     return Err(Failure::refused(
                         "role_invalid",
                         "select an existing service-role slug",
@@ -738,18 +739,10 @@ async fn resolve(api: &Api, operation: &Operation) -> Result<custody::ExactReque
                 json!({"version":2,"organization_id":organization,"user_id":user,"expected_membership_id":membership}),
             )
         }
-        Operation::Send { email, role } => {
-            if role.is_none() {
-                return Err(Failure::refused(
-                    "role_required",
-                    "new invitations require --role; an omitted role can only retrieve an existing retained request",
-                ));
-            }
-            (
-                "/v1/organization/invitations".into(),
-                invitation_body(organization, email, role.as_deref()),
-            )
-        }
+        Operation::Send { email, role } => (
+            "/v1/organization/invitations".into(),
+            invitation_body(organization, email, role),
+        ),
         Operation::Resend { selector } | Operation::Revoke { selector } => {
             let invitation = resolve_invitation(api, selector).await?;
             let action = if matches!(operation, Operation::Resend { .. }) {
@@ -766,12 +759,8 @@ async fn resolve(api: &Api, operation: &Operation) -> Result<custody::ExactReque
     Ok(custody::ExactRequest { path, body })
 }
 
-fn invitation_body(organization: &str, email: &str, role: Option<&str>) -> Value {
-    let mut body = json!({"organization_id":organization,"email":email});
-    if let Some(role) = role {
-        body["role"] = json!(role);
-    }
-    body
+fn invitation_body(organization: &str, email: &str, role: &str) -> Value {
+    json!({"organization_id":organization,"email":email,"role":role})
 }
 
 fn role_human(data: &Value, exact: &custody::ExactRequest) -> Result<(String, i32)> {
@@ -847,7 +836,9 @@ fn mutation_human(
         ),
         Operation::Send { .. } | Operation::Resend { .. } | Operation::Revoke { .. } => {
             let (action, address, role) = match operation {
-                Operation::Send { email, role } => ("send", Some(email.as_str()), role.as_deref()),
+                Operation::Send { email, role } => {
+                    ("send", Some(email.as_str()), Some(role.as_str()))
+                }
                 Operation::Resend { .. } => ("resend", None, None),
                 Operation::Revoke { .. } => ("revoke", None, None),
                 _ => unreachable!(),
@@ -942,10 +933,14 @@ pub(super) async fn dispatch(
             )
             .await;
         }
-        if let Some((operation, key)) = &operation {
+        let operation = if let Some((operation, key)) = operation {
             idempotency_key(Some(key), stderr)?;
+            let operation = operation?;
             operation.validate()?;
-        }
+            Some((operation, key))
+        } else {
+            None
+        };
         if let OrganizationCommand::Invitations {
             command: Invitations::List {
                 after: Some(cursor),

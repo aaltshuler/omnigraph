@@ -1954,11 +1954,48 @@ async fn authenticated_deployment_records_the_authenticated_actor() {
         panic!("{:?}", result.graphs);
     };
     assert_eq!(commit.actor_id.as_deref(), Some("principal:owner"));
+    unlock(root).await;
+    // Only the retained receipt changes. The current graph and its applied
+    // contract are still readable, but a stamp must preserve all receipts.
+    let path = dir.path().join(CLUSTER_STATE_FILE);
+    let original = fs::read(&path).unwrap();
+    let store = ClusterStore::for_config_dir(dir.path()).unwrap();
+    let (mut altered, cas) = execution::read_existing(&store).await.unwrap();
+    let receipt = altered
+        .deployment_results
+        .as_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let GraphDeploymentResult::Schema {
+        result: SchemaApplySettlement::Committed { contract, .. },
+    } = receipt.graphs.get_mut("knowledge").unwrap()
+    else {
+        panic!("expected the retained schema receipt");
+    };
+    contract.schema_identity_version = u32::MAX;
+    let future = serde_json::to_vec(&altered).unwrap();
+    fs::write(&path, &future).unwrap();
+    let error = acquire_cluster_admission(root, ClusterAdmissionPurpose::Serve)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "unsupported_state_version");
+    assert!(error.message.contains("graph.schema_identity"), "{error:?}");
+    assert_eq!(fs::read(&path).unwrap(), future);
+    assert!(!dir.path().join(CLUSTER_LOCK_FILE).exists());
+    fs::write(&path, &original).unwrap();
+    let error = store
+        .write_state(&altered, Some(&cas), &mut store.observations())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "unsupported_state_version");
+    assert!(error.message.contains("graph.schema_identity"), "{error:?}");
+    assert!(error.message.contains("writes"), "{error:?}");
+    assert_eq!(fs::read(&path).unwrap(), original);
 
     // The initiator retains only exact receipt access after its own policy
     // handoff. This cannot grant cluster status, successor execution, another
     // actor's result, or a storage owner's merely attributed result.
-    unlock(root).await;
     let management = dir.path().join("management.policy.yaml");
     let source = fs::read_to_string(&management)
         .unwrap()

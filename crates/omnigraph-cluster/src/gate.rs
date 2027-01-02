@@ -6,8 +6,9 @@ use omnigraph_formats::cluster::{
     deployment_authorization, ledger, prepared_create, prepared_schema_apply,
     prepared_schema_settlement,
 };
-use omnigraph_formats::{Format, FormatVersion, Purpose, Refusal};
-use serde::{Deserialize, de::IgnoredAny};
+use omnigraph_formats::engine::schema_identity;
+use omnigraph_formats::{Access, Format, FormatVersion, Purpose, Refusal};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub(crate) const STATUS: Purpose = Purpose("Rust status_config_dir");
@@ -51,7 +52,6 @@ pub(crate) fn header<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Stri
 #[derive(Deserialize)]
 struct LedgerHeader {
     version: u32,
-    outstanding: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -88,31 +88,82 @@ fn check_child(value: &Value, format: &'static Format, purpose: Purpose) -> Resu
     Ok(())
 }
 
+// Every parent on a locator path must be an object. Serde also accepts
+// positional structs, which would otherwise hide the child from the probe.
+fn object(value: &Value) -> Result<&serde_json::Map<String, Value>, Diagnostic> {
+    value
+        .as_object()
+        .ok_or_else(|| invalid("expected a ledger object".into()))
+}
+
+pub(crate) fn identity(access: Access, version: u32) -> Result<(), Diagnostic> {
+    match access {
+        Access::Read => schema_identity::FORMAT
+            .admit(Purpose("validate"), version)
+            .map(|_| ()),
+        Access::Write => schema_identity::FORMAT
+            .select(Purpose("accept"), version)
+            .map(|_| ()),
+    }
+    .map_err(ledger_refusal)
+}
+
+fn probe_identity(contract: &Value) -> Result<(), Diagnostic> {
+    identity(
+        Access::Read,
+        number(contract, "schema_identity_version").map_err(invalid)?,
+    )
+}
+
+fn probe_revision(revision: &Value) -> Result<(), Diagnostic> {
+    if let Some(contracts) = object(revision)?
+        .get("schema_contracts")
+        .filter(|v| !v.is_null())
+    {
+        for contract in object(contracts)?.values() {
+            probe_identity(contract)?;
+        }
+    }
+    Ok(())
+}
+
+/// Both retained receipts and settled entries in a pending deployment hold
+/// graph results. A schema result wraps a settlement and sometimes a proof,
+/// each an externally tagged enum. Unit variants carry no digest.
+fn probe_result(result: &Value) -> Result<(), Diagnostic> {
+    let result = object(result)?;
+    if let Some(contract) = result.get("contract") {
+        probe_identity(contract)?;
+    }
+    for field in ["result", "proof"] {
+        if let Some(tagged) = result.get(field).filter(|v| !v.is_string()) {
+            for variant in object(tagged)?.values() {
+                probe_result(variant)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The caller supplies the bounded bytes from the same GET as the CAS
 /// token. Check the outer locator before examining any child. The duplicate
 /// check also covers map keys such as graph IDs that Serde would overwrite.
 pub(crate) fn probe_ledger(text: &str, purpose: Purpose) -> Result<FormatVersion, Diagnostic> {
     let header: LedgerHeader = header(text).map_err(invalid)?;
     let admitted = ledger(purpose, header.version)?;
-    if header.outstanding.is_some() {
-        let value = omnigraph::loader::parse_unique_json(text)
-            .map_err(|error| invalid(error.to_string()))?;
-        // A derived Serde struct also accepts a positional array. Every parent
-        // on a locator path must be an object, or a child could evade the probe.
-        let pending = value["outstanding"]
-            .as_object()
-            .ok_or_else(|| invalid("expected an outstanding deployment object".into()))?;
+    let value =
+        omnigraph::loader::parse_unique_json(text).map_err(|error| invalid(error.to_string()))?;
+    if let Some(pending) = value.get("outstanding").filter(|v| !v.is_null()) {
+        let pending = object(pending)?;
         if let Some(auth) = pending.get("authorization") {
             check_child(auth, &deployment_authorization::FORMAT, AUTHORIZE)?;
+            if let Some(base) = auth.get("base") {
+                probe_revision(base)?;
+            }
         }
         if let Some(graphs) = pending.get("graphs") {
-            let graphs = graphs
-                .as_object()
-                .ok_or_else(|| invalid("expected a deployment graph map".into()))?;
-            for entry in graphs.values() {
-                let entry = entry
-                    .as_object()
-                    .ok_or_else(|| invalid("expected a graph deployment object".into()))?;
+            for entry in object(graphs)?.values() {
+                let entry = object(entry)?;
                 for (field, format, purpose) in [
                     ("create", &prepared_create::FORMAT, Purpose("validate")),
                     (
@@ -129,6 +180,39 @@ pub(crate) fn probe_ledger(text: &str, purpose: Purpose) -> Result<FormatVersion
                     if let Some(child) = entry.get(field).filter(|item| !item.is_null()) {
                         check_child(child, format, purpose)?;
                     }
+                }
+                for (parent, field) in [
+                    ("create", "contract"),
+                    ("delete", "contract"),
+                    ("intent", "base_contract"),
+                    ("intent", "desired_contract"),
+                ] {
+                    if let Some(owner) = entry.get(parent).filter(|v| !v.is_null())
+                        && let Some(contract) = object(owner)?.get(field)
+                    {
+                        probe_identity(contract)?;
+                    }
+                }
+                if let Some(state) = entry.get("state")
+                    && let Some(result) = object(state)?.get("result")
+                {
+                    probe_result(result)?;
+                }
+            }
+        }
+    }
+    if let Some(applied) = value.get("applied_revision") {
+        probe_revision(applied)?;
+    }
+    if let Some(results) = value.get("deployment_results").and_then(Value::as_array) {
+        for receipt in results {
+            let receipt = object(receipt)?;
+            if let Some(base) = receipt.get("base") {
+                probe_revision(base)?;
+            }
+            if let Some(graphs) = receipt.get("graphs") {
+                for result in object(graphs)?.values() {
+                    probe_result(result)?;
                 }
             }
         }

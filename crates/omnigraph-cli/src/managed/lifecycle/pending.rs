@@ -12,10 +12,6 @@ const ACCEPTED: &str = "accepted-lifecycle.json";
 const MAX_ACCEPTED: usize = 128;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 
-fn owner_profile() -> Option<String> {
-    crate::operator_routing::journal_owner()
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pending {
@@ -25,8 +21,7 @@ pub(super) struct Pending {
     request_digest: String,
     principal_id: String,
     account_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_profile: Option<String>,
+    owner_profile: String,
     pub(super) idempotency_key: String,
     #[serde(skip)]
     pub(super) fresh: bool,
@@ -47,6 +42,9 @@ impl Pending {
             && !self.principal_id.is_empty()
             && self.principal_id.len() <= 1024
             && self.principal_id.chars().all(|c| !c.is_control())
+            && !self.owner_profile.is_empty()
+            && self.owner_profile.len() <= 1024
+            && self.owner_profile.bytes().all(|b| b.is_ascii_graphic())
             && self.request_digest.len() == 64
             && self.request_digest.bytes().all(|c| c.is_ascii_hexdigit())
             && !self.idempotency_key.is_empty()
@@ -85,7 +83,7 @@ fn accepted_records(dir: &Path) -> Result<Vec<Accepted>> {
     Ok(records)
 }
 
-fn failure() -> Failure {
+pub(super) fn failure() -> Failure {
     Failure::new(
         "lifecycle_record_failed",
         "could not safely persist or read the operator lifecycle recovery record",
@@ -206,20 +204,22 @@ pub(super) fn prepare(
         Sha256::digest(serde_json::to_vec(body).map_err(|_| failure())?)
     );
     let same_request = |existing: &Pending| {
-        existing.version == omnigraph_formats::cli::lifecycle::V1
-            && existing.api == api
+        existing.api == api
             && existing.path == path
             && existing.request_digest == request_digest
             && existing.principal_id == principal.principal_id
             && existing.account_id == principal.account_id
     };
     let matches = |existing: &Pending| {
-        same_request(existing)
-            && (existing.owner_profile == owner_profile()
-                || existing.owner_profile.is_none()
-                    && explicit == Some(existing.idempotency_key.as_str()))
+        same_request(existing) && existing.owner_profile == principal.owner_profile
     };
+    // A crash after acceptance can leave both files. Validate the history
+    // before a retry can reach the service and need to update it.
+    let accepted = accepted_records(dir)?;
     if let Some(existing) = read::<Pending>(dir, PENDING)? {
+        if !existing.valid() {
+            return Err(failure());
+        }
         if !matches(&existing) || explicit.is_some_and(|key| key != existing.idempotency_key) {
             return Err(Failure::refused(
                 "pending_lifecycle_conflict",
@@ -228,10 +228,6 @@ pub(super) fn prepare(
         }
         idempotency_key(Some(&existing.idempotency_key), stderr)?;
         return Ok(existing);
-    }
-    let accepted = accepted_records(dir)?;
-    if accepted.len() > MAX_ACCEPTED {
-        return Err(failure());
     }
     for record in &accepted {
         if record.request.api != api || record.request.account_id != principal.account_id {
@@ -272,7 +268,7 @@ pub(super) fn prepare(
         request_digest,
         principal_id: principal.principal_id.clone(),
         account_id: principal.account_id.clone(),
-        owner_profile: owner_profile(),
+        owner_profile: principal.owner_profile.clone(),
         idempotency_key: idempotency_key(explicit, stderr)?,
         fresh: true,
     };
@@ -327,10 +323,11 @@ pub(super) fn clear(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn principal() -> PrincipalIdentity {
+    fn test_principal() -> PrincipalIdentity {
         PrincipalIdentity {
             principal_id: "principal-one".into(),
             account_id: "org_one".into(),
+            owner_profile: "profile:one".into(),
         }
     }
     fn identity() -> Identity {
@@ -351,15 +348,25 @@ mod tests {
     }
     #[test]
     fn format_specimen_lifecycle() {
+        use crate::operator_routing::{AUTH, specimen_profile};
+
+        let home = tempfile::tempdir().unwrap();
+        let input = crate::operator::InvocationConfig::at(Some(home.path().into()), None);
+        let origin = "https://control.example";
+        let profile = specimen_profile(&input, origin);
+        let mut api = Api::new(origin.into(), None).unwrap();
+        api.selection = Some(crate::managed::auth::tests::specimen_selection());
+        assert!(principal(&api).is_err(), "submission needs a bound profile");
+        let selected = AUTH.sync_scope(Some(profile), || principal(&api)).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let _lock = lock(dir.path()).unwrap();
         let submit = || {
             prepare(
                 dir.path(),
-                "https://control.example",
+                origin,
                 "/v1/clusters",
                 &json!({"name":"one"}),
-                &principal(),
+                &selected,
                 Some("key-one"),
                 &mut Vec::new(),
             )
@@ -369,12 +376,29 @@ mod tests {
             &dir.path().join(PENDING),
             "cli.lifecycle",
             1,
-            "Prepare a create request with key-one in an empty directory",
-            "Resume the pending request under the same principal and key",
+            "Prepare a create request with key-one under the work profile",
+            "Resume the pending request under the same profile, principal and key",
         );
         let resumed = submit().unwrap();
         assert!(!resumed.fresh);
         assert_eq!(resumed.idempotency_key, "key-one");
+
+        // A key alone cannot bind a record written before profile ownership.
+        let path = dir.path().join(PENDING);
+        let mut unowned = serde_json::to_value(&resumed).unwrap();
+        unowned.as_object_mut().unwrap().remove("owner_profile");
+        let mut other = serde_json::to_value(&resumed).unwrap();
+        other["owner_profile"] = json!("profile:other");
+        for (record, reason) in [
+            (unowned, "lifecycle_record_failed"),
+            (json!({"version":99,"api":[]}), "lifecycle_record_failed"),
+            (other, "pending_lifecycle_conflict"),
+        ] {
+            let bytes = serde_json::to_vec(&record).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(submit().err().unwrap().body["type"], reason);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]
@@ -388,7 +412,7 @@ mod tests {
                 "https://control.example",
                 "/v1/clusters",
                 &body,
-                &principal(),
+                &test_principal(),
                 key,
                 &mut Vec::new(),
             )
@@ -402,6 +426,8 @@ mod tests {
         let durable = std::fs::read(dir.path().join(ACCEPTED)).unwrap();
         for (pointer, invalid) in [
             ("/0/request/version", json!(99)),
+            ("/0/request/owner_profile", json!(null)),
+            ("/0/request/owner_profile", json!("")),
             ("/0/request/request_digest", json!("malformed")),
             ("/0/request/api", json!("https://different.example")),
             ("/0/identity/operation_id", json!("../other")),
@@ -443,7 +469,7 @@ mod tests {
                 "https://control.example",
                 "/v1/clusters",
                 &json!({"name":i}),
-                &principal(),
+                &test_principal(),
                 Some(&format!("key-{i}")),
                 &mut Vec::new(),
             )
@@ -457,7 +483,7 @@ mod tests {
             "https://control.example",
             "/v1/clusters",
             &json!({"name":"new"}),
-            &principal(),
+            &test_principal(),
             Some("new-key"),
             &mut Vec::new(),
         )

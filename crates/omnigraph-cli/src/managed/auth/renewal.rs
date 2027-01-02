@@ -130,54 +130,6 @@ pub(super) struct Session {
     renewal: Renewal,
 }
 
-/// `cli.session` V2, which earlier releases wrote and this one only reads.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SessionV2 {
-    #[allow(dead_code)]
-    version: u8,
-    origin: String,
-    config: provider::Config,
-    identity: Identity,
-    access_token: String,
-    expires_at: String,
-    refresh_token: String,
-    refresh_expires_at: String,
-    state: StateV2,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StateV2 {
-    Ready,
-    /// Written before an exchange whose outcome its writer might not learn.
-    /// The access token is the one verified before it; the refresh token is
-    /// retried, which the provider accepts or refuses as spent.
-    Pending,
-    LoginRequired,
-}
-
-impl From<SessionV2> for Session {
-    fn from(old: SessionV2) -> Self {
-        Self {
-            version: omnigraph_formats::cli::session::V3,
-            origin: old.origin,
-            config: old.config,
-            identity: old.identity,
-            verified: Verified(Access {
-                token: old.access_token,
-                expires_at: old.expires_at,
-            }),
-            refresh_token: old.refresh_token,
-            refresh_expires_at: old.refresh_expires_at,
-            renewal: match old.state {
-                StateV2::Ready | StateV2::Pending => Renewal::Exchange { deferred: None },
-                StateV2::LoginRequired => Renewal::LoginRequired,
-            },
-        }
-    }
-}
-
 impl Session {
     /// Revokes a device sign-in's new session with its verified token.
     pub(super) async fn revoke(&self) -> bool {
@@ -361,14 +313,8 @@ fn parse(raw: &str, origin: &str) -> Result<Session> {
         "restore",
     )
     .map_err(|detail| Failure::refused("credential_invalid", &detail))?;
-    let unreadable = || invalid("a saved session is not in the format this CLI reads");
-    let header: crate::local_record::Header =
-        serde_json::from_str(raw).map_err(|_| unreadable())?;
-    let saved = if header.version == u32::from(omnigraph_formats::cli::session::V2) {
-        Session::from(serde_json::from_str::<SessionV2>(raw).map_err(|_| unreadable())?)
-    } else {
-        serde_json::from_str::<Session>(raw).map_err(|_| unreadable())?
-    };
+    let saved: Session = serde_json::from_str(raw)
+        .map_err(|_| invalid("a saved session is not in the format this CLI reads"))?;
     validate(&saved, origin)?;
     Ok(saved)
 }
@@ -396,9 +342,6 @@ fn check_access(saved: &Session, access: &Access) -> Result<()> {
 }
 
 fn validate(saved: &Session, origin: &str) -> Result<()> {
-    if saved.version != omnigraph_formats::cli::session::V3 {
-        return Err(invalid("a saved session has another format version"));
-    }
     saved.config.validate()?;
     if saved.origin != origin || canonical_origin(origin)? != origin {
         return Err(invalid("a saved session belongs to another API origin"));

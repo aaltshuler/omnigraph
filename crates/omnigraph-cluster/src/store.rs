@@ -1418,7 +1418,7 @@ fn encode_ledger(state: &ClusterState, purpose: Purpose) -> Result<String, Diagn
     ledger::FORMAT
         .select(purpose, state.version)
         .map_err(gate::ledger_refusal)?;
-    validate_state(state)?;
+    crate::deployment::validate_state_for(state, omnigraph_formats::Access::Write)?;
     if let Some(pending) = &state.outstanding {
         omnigraph_formats::cluster::deployment_authorization::FORMAT
             .select(gate::DEPLOY, pending.authorization.version)

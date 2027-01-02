@@ -66,6 +66,6 @@ is. Each `detail` is a fixed sentence naming one check; none includes a token.
 |---|---|---|
 | `organization_required` | The API reported no memberships, the sign-in had no organization, or a choice could not be made | Join an organization if you have none. Otherwise pass its ID with `--organization ORG_ID`. |
 | `provider_response_invalid` | The identity provider's new tokens do not fit the sign-in configuration the API publishes at `/v1/auth/config`: another issuer or client, an unreadable or out-of-range token, or a response that names another user or organization than its token | Nothing saved is at fault and signing in again does not help; report the `detail` to the service's administrator |
-| `credential_invalid` | A session this machine saved, its index, or the API's verification of it fails a check | `logout` and `login` for that profile; the `detail` names the saved entry or the verified field |
+| `credential_invalid` | A session this machine saved, its index, or the API's verification of it fails a check | Check `detail`. For an unsupported saved session, [log out with the original CLI](managed-data.md#cached-access-and-routing) before signing in again |
 | `session_identity_mismatch` | The sign-in is a session this or another profile already holds, or its identity changed during organization selection | Start a new sign-in; see the `detail` |
 | `organization_mismatch` | The verified session belongs to another organization than the profile's | Sign in as a member of the profile's organization, or create a profile for the other |

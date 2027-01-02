@@ -133,39 +133,25 @@ fn format_specimen_saved_session_and_index() {
 }
 
 #[test]
-fn format_specimen_v2_session_restores_as_a_v3_exchange() {
-    // V2 is read only. Each of its states becomes the V3 session it meant:
-    // `pending`, written before an exchange whose outcome was lost, keeps
-    // the token verified before it and retries its refresh token.
-    let origin = "https://control.example";
-    let expected = expired_specimen(origin);
-    let v2 = crate::local_record::sample(
-        "cli.session",
-        2,
-        b"",
-        "Save a fake org_test session to an empty memory store",
-        "Restore principal_one and its expired fake tokens",
-        "read only: this release writes V3",
-    );
-    let v2 = String::from_utf8(v2).unwrap();
-    for (state, next) in [
-        ("ready", "exchange"),
-        ("pending", "exchange"),
-        ("login_required", "login_required"),
-    ] {
+fn retired_sessions_are_refused_in_every_renewal_state() {
+    // The retired writer's capture keeps the actual token layout in this refusal test.
+    let v2 = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../omnigraph-formats/tests/fixtures/cli.session-v2.json"
+    ));
+    for state in ["ready", "pending", "login_required"] {
         let raw = v2.replace(r#""state":"ready""#, &format!(r#""state":"{state}""#));
-        let restored = parse(&raw, origin).unwrap();
-        assert_eq!(restored.version, 3);
-        assert!(restored.identity == expected.identity);
-        assert_eq!(restored.token(), expected.token());
-        assert_eq!(
-            restored.verified.0.expires_at,
-            expected.verified.0.expires_at
+        let error = parse(&raw, "https://control.example")
+            .err()
+            .expect("v2 must not restore");
+        assert_eq!(error.body["type"], "credential_invalid");
+        assert!(
+            error.body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("cli.session version 2")
         );
-        assert_eq!(restored.refresh_token, "old-refresh");
-        assert_eq!(restored.refresh_expires_at, expected.refresh_expires_at);
-        assert_eq!(restored.next(), next);
-        assert!(restored.deferral().is_none());
+        assert!(!error.body.to_string().contains("old-refresh"));
     }
 }
 
@@ -1127,47 +1113,37 @@ async fn an_unverified_saved_access_token_is_verified_before_it_is_used() {
 }
 
 #[tokio::test]
-async fn a_pending_record_from_an_earlier_release_recovers_by_retrying_its_refresh_token() {
-    for (reply, outcome) in [
-        ((200, tokens(120, "user_one")), "exchange"),
-        ((400, json!({"error":"invalid_grant"})), "login_required"),
-    ] {
-        let api = IntentApiFixture::new(if outcome == "exchange" {
-            vec![metadata(120, "principal_one")]
-        } else {
-            vec![]
-        });
-        crate::operator_routing::test_transport_scope(&[&api.origin], async {
-            let store = MemoryStore::default();
-            // 0.18.1 left this after an exchange whose outcome it did not learn.
-            let legacy = saved(&api.origin, -1);
-            save_v2(&store, &legacy, "pending");
-            let transport = MockTransport::with(vec![reply.clone()]);
-            let result = credential_with(&store, &api.origin, &transport.provider()).await;
-            let raw = store.get(&key(&legacy).unwrap()).unwrap().unwrap();
-            assert!(raw.starts_with(r#"{"version":3,"#), "rewritten as V3");
-            let after = load(&store, &api.origin).unwrap().unwrap();
-            assert_eq!(after.next(), outcome);
-            match outcome {
-                "exchange" => {
-                    assert_eq!(result.unwrap(), after.token());
-                    assert_eq!(after.refresh_token, "rotated-refresh");
-                }
-                _ => {
-                    assert_eq!(result.unwrap_err().body["type"], "login_required");
-                    assert_eq!(after.refresh_token, "old-refresh");
-                }
-            }
-            let requests = transport.requests.lock().unwrap();
-            assert_eq!(requests.len(), 1);
-            assert!(
-                String::from_utf8_lossy(requests[0].body.as_deref().unwrap_or_default())
-                    .contains("old-refresh")
-            );
-            api.assert_complete();
-        })
-        .await;
-    }
+async fn a_retired_pending_session_is_never_used_rewritten_or_removed() {
+    let api = IntentApiFixture::new(vec![]);
+    crate::operator_routing::test_transport_scope(&[&api.origin], async {
+        let store = MemoryStore::default();
+        let legacy = saved(&api.origin, -1);
+        save_v2(&store, &legacy, "pending");
+        let reference = key(&legacy).unwrap();
+        let before = store.get(&reference).unwrap().unwrap();
+        let index = store.get(&api.origin).unwrap().unwrap();
+        let transport = MockTransport::with(vec![]);
+        let error = credential_with(&store, &api.origin, &transport.provider())
+            .await
+            .unwrap_err();
+        assert_eq!(error.body["type"], "credential_invalid");
+        assert!(validate_custody(&store, &api.origin).is_err());
+        let error = logout(&store, &api.origin, Some("org_test"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.body["type"], "credential_invalid");
+        assert_eq!(
+            store.get(&reference).unwrap().as_deref(),
+            Some(before.as_str())
+        );
+        assert_eq!(
+            store.get(&api.origin).unwrap().as_deref(),
+            Some(index.as_str())
+        );
+        assert!(transport.requests.lock().unwrap().is_empty());
+        api.assert_complete();
+    })
+    .await;
 }
 
 #[tokio::test]

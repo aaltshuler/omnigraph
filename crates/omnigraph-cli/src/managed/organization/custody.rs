@@ -39,7 +39,7 @@ impl ExactRequest {
                     && self.body == json!({"version":2,"organization_id":organization,"user_id":user,"expected_membership_id":membership})
             }),
             Operation::Send { email, role } => self.path == "/v1/organization/invitations"
-                && self.body == invitation_body(organization, email, role.as_deref()),
+                && self.body == invitation_body(organization, email, role),
             Operation::Resend { selector } | Operation::Revoke { selector } => {
                 let suffix = if matches!(operation, Operation::Resend { .. }) { ":resend" } else { ":revoke" };
                 self.path.strip_prefix("/v1/organization/invitations/")

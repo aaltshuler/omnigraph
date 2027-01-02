@@ -496,8 +496,10 @@ interactive sign-in. A device selection timeout and a deferred exchange can
 both report `refresh_outcome_unknown`. Read managed graph failures from
 top-level `type`, optional `renewal` and optional `recovery`. Treat `error` as
 prose. If `recovery` is absent, the CLI recommends no sign-in action.
-Use only the operation's `disposition` to decide whether to replay a write. An older CLI refuses a session a newer one saved: log out with the
-newer CLI before downgrading.
+Use only the operation's `disposition` to decide whether to replay a write.
+The CLI accepts only human session format 3. Before changing formats, settle
+pending work, run `omnigraph logout --profile NAME` with the CLI that saved
+each session and sign in again with the replacement CLI.
 Managed target add uses `--profile NAME` or `defaults.profile`.
 Reconcile old journals with the originating CLI before [switching homes](migrations.md#operator-configuration-rewrite).
 

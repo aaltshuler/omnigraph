@@ -225,8 +225,10 @@ key explicitly resubmits only that same idempotent request.
 Keep pending and accepted lifecycle evidence with the CLI that recorded it.
 Verify the operation ID or original idempotency key with that build and the
 original principal before [moving operator homes](targets.md#upgrade-from-the-old-format).
-The CLI cannot import those records. Retained accepted history from an old
-migration requires an explicit `--idempotency-key`, including on retries.
+The CLI checks pending and accepted records before submitting a retry. A
+record without a profile owner blocks submission even with an explicit key.
+The separate [legacy acceptance markers](targets.md#upgrade-from-the-old-format)
+require an explicit `--idempotency-key`, including on retries.
 Never delete uncertain evidence to force a new submission.
 
 JSON output is one response on stdout; progress and idempotency information use

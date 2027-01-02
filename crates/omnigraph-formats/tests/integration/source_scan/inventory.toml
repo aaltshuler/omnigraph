@@ -54,7 +54,7 @@ crates/omnigraph/src/changes/token.rs DiffPageTokenV1.version FeedCursorV1.versi
 
 "cli.binding" = "crates/omnigraph-cli/src/operator_routing.rs BindingState.version"
 "cli.skill" = "crates/omnigraph-cli/src/skill.rs RECORD_FORMAT ExportRecord.format ExportHeader.format"
-"cli.session" = "crates/omnigraph-cli/src/managed/auth/renewal.rs Session.version SessionV2.version"
+"cli.session" = "crates/omnigraph-cli/src/managed/auth/renewal.rs Session.version"
 "cli.session_index" = "crates/omnigraph-cli/src/managed/auth/renewal.rs Index.version"
 "cli.credential" = "crates/omnigraph-cli/src/managed/data.rs Credential.version"
 "cli.lifecycle" = "crates/omnigraph-cli/src/managed/lifecycle/pending.rs Pending.version"
@@ -83,7 +83,7 @@ crates/omnigraph-catalog/src/unpublished.rs ExpectedTableVersionRecord.table_ver
 crates/omnigraph-cli/src/client.rs validate_merge_receipt::commit.graph_manifest_version>0
 crates/omnigraph-cluster/src/deployment.rs GraphDeployment.observed_manifest_version GraphDeploymentResult.Created.graph_manifest_version GraphDeploymentResult.QueryOnly.graph_manifest_version
 crates/omnigraph-cluster/src/deployment.rs valid_graph_creation::*graph_manifest_version!=0 valid_graph_creation::entry.observed_manifest_version==0
-crates/omnigraph-cluster/src/deployment.rs validate_state::*graph_manifest_version==0 validate_state::entry.observed_manifest_version==0
+crates/omnigraph-cluster/src/deployment.rs validate_state_for::*graph_manifest_version==0 validate_state_for::entry.observed_manifest_version==0
 crates/omnigraph-cluster/src/deployment/execution.rs prepare_graphs::GraphDeployment.observed_manifest_version:0
 crates/omnigraph-cluster/src/operations.rs Operation.input_manifest_version
 crates/omnigraph-core/src/metadata.rs OMNIGRAPH_LAST_LINEAR_VERSION_KEY OMNIGRAPH_STAGED_VERSION_KEY TableVersionMetadata.last_linear_version TableVersionMetadata.staged_version

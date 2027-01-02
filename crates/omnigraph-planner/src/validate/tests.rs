@@ -232,9 +232,9 @@ fn stored_writer_specimens() {
     );
     let encoded = envelope.to_bytes();
     for (id, version) in [
-        (engine::replay::FORMAT.id, envelope.replay_version),
-        (engine::rules::FORMAT.id, envelope.rules_version),
-        (engine::semantics::FORMAT.id, envelope.semantics_version),
+        (engine::replay::FORMAT.id, envelope.replay_version()),
+        (engine::rules::FORMAT.id, envelope.rules_version()),
+        (engine::semantics::FORMAT.id, envelope.semantics_version()),
     ] {
         let original = check(
             id,
@@ -244,6 +244,9 @@ fn stored_writer_specimens() {
         );
         let decoded = decode_replay(&original, ValidationLimits::DEFAULT).unwrap();
         assert_eq!(decoded, envelope);
+        let direct: ReplayEnvelope = serde_json::from_slice(&original).unwrap();
+        assert_eq!(direct.to_bytes(), original);
+        assert_eq!(serde_json::to_vec(&direct).unwrap(), original);
         let replayed = accept_replay(decoded, &fixture.input()).unwrap();
         assert_eq!(replayed.evidence().scope(), ValidationScope::ExactSubset);
         assert_eq!(replayed.bound(), accepted.bound());
@@ -311,28 +314,11 @@ fn a_semantics_4_envelope_asks_for_the_query_again_whatever_its_plan() {
         params: Arc::new(fixture.params.clone()),
         ..ValueTable::default()
     });
-    // A caller can deserialize an envelope directly. Even a plan that
-    // still matches the query must pass the same version checks.
-    let saved: ReplayEnvelope = serde_json::from_slice(filter).unwrap();
-    let current = relabelled(filter);
-    for envelope in [
-        saved,
-        ReplayEnvelope {
-            replay_version: u32::MAX,
-            ..current.clone()
-        },
-        ReplayEnvelope {
-            rules_version: u32::MAX,
-            ..current.clone()
-        },
-    ] {
-        let refusal = decode_replay(&envelope.to_bytes(), ValidationLimits::DEFAULT).unwrap_err();
-        assert_eq!(
-            accept_replay(envelope, &fixture.input()).unwrap_err(),
-            refusal
-        );
-    }
-    let accepted = accept_replay(current, &fixture.input()).unwrap();
+    // A direct Serde caller cannot relabel an obsolete typed envelope.
+    let refusal = decode_replay(filter, ValidationLimits::DEFAULT).unwrap_err();
+    let direct = serde_json::from_slice::<ReplayEnvelope>(filter).unwrap_err();
+    assert_eq!(direct.to_string(), refusal.to_string());
+    let accepted = accept_replay(relabelled(filter), &fixture.input()).unwrap();
     assert_eq!(accepted.bound(), fresh.bound());
 }
 

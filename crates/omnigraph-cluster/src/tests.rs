@@ -1931,11 +1931,54 @@ async fn durable_store_pins_ledger_encoding_validation_and_size_boundaries() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!dir.path().join(CLUSTER_LOCK_FILE).exists());
     }
+    // A newer identity can change the digest body. Probe it before decoding
+    // any of the surrounding contract, proof, intent or receipt fields.
+    use omnigraph_formats::cluster::{
+        deployment_authorization, prepared_create, prepared_schema_apply,
+    };
+    let future = json!({"schema_identity_version": u32::MAX, "extra":true});
+    let contracts = json!({"schema_contracts":{"knowledge":future}});
+    let schema = |result| json!({"outcome":"schema","result":result});
+    let pending = |entry| json!({"outstanding":{"graphs":{"knowledge":entry}}});
+    let refuses_identity = |mut body: serde_json::Value| {
+        body["version"] = ledger::STAMPED.into();
+        let error = gate::probe_ledger(&body.to_string(), gate::SERVE).unwrap_err();
+        assert_eq!(error.code, "unsupported_state_version", "{body}");
+        assert!(error.message.contains("graph.schema_identity"), "{error:?}");
+    };
+    let auth = json!({"version":deployment_authorization::V2, "base":contracts});
+    refuses_identity(json!({"applied_revision":contracts}));
+    refuses_identity(json!({"deployment_results":[{"base":contracts}]}));
+    refuses_identity(json!({"outstanding":{"authorization":auth}}));
+    let create = json!({"version":prepared_create::V1,"contract":future});
+    refuses_identity(pending(json!({"create":create})));
+    refuses_identity(pending(json!({"delete":{"contract":future}})));
+    for field in ["base_contract", "desired_contract"] {
+        let intent = json!({"version":prepared_schema_apply::V2,(field):future});
+        refuses_identity(pending(json!({"intent":intent})));
+    }
+    for outcome in [
+        json!({"outcome":"created","contract":future}),
+        json!({"outcome":"deleted","contract":future}),
+        schema(json!({"Committed":{"contract":future}})),
+        schema(json!({"NoOp":{"contract":future}})),
+        schema(json!({"NotPublished":{"proof":{"Fence":{"contract":future}}}})),
+        schema(json!({"NotPublished":{"proof":{"Occupied":{"contract":future}}}})),
+    ] {
+        refuses_identity(json!({"deployment_results":[{"graphs":{"knowledge":outcome}}]}));
+        refuses_identity(pending(
+            json!({"state":{"state":"settled","result":outcome}}),
+        ));
+    }
     // Positional structs must refuse at the probe even when Serde could
     // otherwise decode the nested body from a sequence.
     for invalid in [
         r#"{"version":5,"outstanding":["id","digest",{"version":99},{},0,0]}"#,
         r#"{"version":5,"outstanding":{"graphs":{"g":[{"version":99}]}}}"#,
+        r#"{"version":5,"deployment_results":[[{},{}]]}"#,
+        r#"{"version":5,"applied_revision":{"schema_contracts":{"g":[1]}}}"#,
+        r#"{"version":5,"applied_revision":{"schema_contracts":{"g":{"schema_identity_version":1,"schema_identity_version":2}}}}"#,
+        r#"{"version":5,"deployment_results":[{"graphs":{"g":{"result":{"Committed":[{},{}]}}}}]}"#,
     ] {
         let refusal = gate::probe_ledger(invalid, gate::SERVE).unwrap_err();
         assert_eq!(refusal.code, "invalid_state_json", "{invalid}");

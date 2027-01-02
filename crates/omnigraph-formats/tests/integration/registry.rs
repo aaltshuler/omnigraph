@@ -60,8 +60,8 @@ fn every_version_has_a_unique_owner_uses_and_writer_evidence() {
         for version in row.versions {
             let label = format!("{} v{}", row.id, version.number);
             assert!(
-                !version.read_by.is_empty() || !version.written_by.is_empty(),
-                "{label} has no use"
+                !version.written_by.is_empty(),
+                "{label} has no current writer; retire its readers and specimen"
             );
             for uses in [version.read_by, version.written_by] {
                 let mut seen = BTreeSet::new();

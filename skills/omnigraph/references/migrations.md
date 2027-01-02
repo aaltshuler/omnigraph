@@ -79,6 +79,11 @@ Bare login uses the existing default profile.
 
 Preserve the original operator home and journals. This CLI requires binding
 version 2 and refuses adjacent `.bindings.json` files. It does not import old
-lifecycle records. Resolve pending work with the CLI that recorded it under
+lifecycle records. A lifecycle record without a profile owner or a saved
+invitation without a role blocks further writes in its journal.
+Resolve pending work with the CLI that recorded it under
 the original identity and key before setting up a fresh operator home.
+Log out of each affected managed organization with the CLI that saved its
+session before switching formats. A fresh home still uses the OS keychain.
+Sign in again with the new CLI, which accepts only session format 3.
 See the [operator reference](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/targets.md#upgrade-from-the-old-format).

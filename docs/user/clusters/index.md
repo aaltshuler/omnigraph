@@ -208,11 +208,11 @@ On `deployment_root_mismatch`, run `cluster status --deployment-id ID` at the or
 named in the error. Reconcile outstanding work there. If the root is missing, stop writers,
 settle prior I/O and restore the backup at that path before checking the ID.
 
-All ledger access requires v5, including `plan`, `status` and `observe`. On `unsupported_state_version`,
-preserve the root and use its original build. There is no in-place conversion. Deploy to a fresh root.
-Every ledger requires a positive `state_revision`, even for an empty cluster. If it is missing
-(`invalid_state_json`) or zero (`invalid_state`), stop writers, settle prior I/O and restore the
-ledger from a trusted copy. Do not guess a revision or rerun `apply` to repair it.
+All access, including `plan`, `status` and `observe`, requires ledger v5 and current schema identities
+in applied state, pending work and retained results. Serving checks these before taking the lock.
+On `unsupported_state_version`, preserve the root and use its original build. Deploy to a fresh root.
+Even an empty cluster needs a positive `state_revision`. If missing (`invalid_state_json`) or zero
+(`invalid_state`), stop writers, settle I/O and restore a trusted copy. Never guess a revision or retry `apply`.
 
 Serving stamps `state.json` and then `operations.json`, even with recorded operations disabled.
 A successor preserves operation updates between stamps. Direct graph commands stamp the ledger once
