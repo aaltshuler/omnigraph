@@ -4202,8 +4202,6 @@ async fn schema_evolution_plans_metadata_only_steps_and_refuses_rewrites() {
     assert!(plan.merge.is_none());
     assert!(plan.project.is_some());
 
-    // A column written before property markers existed adopts its identity
-    // from the target, as the replaced full-table rewrite did.
     let unmarked_schema = Arc::new(Schema::new(vec![
         pk_id(),
         Field::new("age", DataType::Int32, true),
@@ -4230,22 +4228,19 @@ async fn schema_evolution_plans_metadata_only_steps_and_refuses_rewrites() {
     .await
     .unwrap();
     let marked_target = Schema::new(vec![pk_id(), marked("age", DataType::Int32, true, "1")]);
-    let adopted = TableStore::plan_schema_evolution(&unmarked, &marked_target, &[])
-        .unwrap()
-        .project
-        .unwrap();
-    assert_eq!(
-        adopted
+    let error = TableStore::plan_schema_evolution(&unmarked, &marked_target, &[]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("column 'age' lacks property identity")
+    );
+    assert!(
+        !unmarked
+            .schema()
             .field("age")
             .unwrap()
             .metadata
-            .get(MARKER)
-            .map(String::as_str),
-        Some("1")
-    );
-    assert_eq!(
-        adopted.field("age").unwrap().id,
-        unmarked.schema().field("age").unwrap().id
+            .contains_key(MARKER)
     );
 }
 

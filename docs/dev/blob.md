@@ -34,7 +34,7 @@ Managed metadata includes a strong ETag bound to the exact logical cell and immu
 
 The current accepted catalog resolves selector aliases even when the target is historical. A type rename can therefore reach older table history through stable table identity. The old type alias is not retained.
 
-Property aliases are not bridged across historical physical field names. A target before a property rename fails rather than reading a similarly placed field. Upgraded tables whose older schema lacks the persisted stable-property marker also fail closed for those older versions.
+Property aliases are not bridged across historical physical field names. A target before a property rename fails rather than reading a similarly placed field. An absent stable property id fails the read on both a live branch and a snapshot.
 
 Named-branch reads require evidence for the selected native branch incarnation. The exact current branch head is readable; an older named-branch snapshot without a persisted incarnation witness is rejected to prevent delete/recreate ABA retargeting.
 

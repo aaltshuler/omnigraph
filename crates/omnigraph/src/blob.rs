@@ -1761,58 +1761,18 @@ impl Omnigraph {
                 cell.type_name, cell.property
             )));
         }
-        match field
-            .metadata
-            .get(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
-        {
-            Some(persisted_id) => {
-                let persisted_id = persisted_id.parse::<u64>().map_err(|error| {
-                    OmniError::blob_integrity(format!(
-                        "Blob property '{}.{}' has invalid persisted stable-property identity: {error}",
-                        cell.type_name, cell.property
-                    ))
-                })?;
-                if persisted_id != resolved_cell.stable_property_id {
-                    return Err(OmniError::manifest(format!(
-                        "Blob property '{}.{}' belongs to a different property lifetime at the selected target",
-                        cell.type_name, cell.property
-                    )));
-                }
-            }
-            None if matches!(requested_target, ReadTarget::Snapshot(_)) => {
-                // Pre-0.10 v6 tables did not persist stable property identity.
-                // A snapshot at the exact current physical table version is
-                // still covered by current-catalog validation.  Older physical
-                // versions cannot prove that an identically-spelled field did
-                // not cross a drop/re-add boundary, so fail closed instead of
-                // inferring identity from Lance field ids or positions.
-                let live_branch = resolved_target.branch.as_deref().unwrap_or("main");
-                let (live_target, live_catalog) = self
-                    .capture_read_view(ReadTarget::branch(live_branch))
-                    .await?;
-                let live_cell = resolve_blob_cell(&live_catalog, &cell)?;
-                let live_entry = live_target
-                    .snapshot
-                    .dataset(&live_cell.table_key)
-                    .ok_or_else(|| {
-                        OmniError::manifest(format!(
-                            "{} type '{}' is unavailable at the current branch head",
-                            entity_label(cell.entity),
-                            cell.type_name
-                        ))
-                    })?;
-                if live_cell.stable_table_id != resolved_cell.stable_table_id
-                    || live_cell.table_incarnation_id != resolved_cell.table_incarnation_id
-                    || live_cell.stable_property_id != resolved_cell.stable_property_id
-                    || !live_entry.same_physical_version(entry)
-                {
-                    return Err(OmniError::manifest(format!(
-                        "Blob property '{}.{}' has no persisted property-lifetime witness at the selected target",
-                        cell.type_name, cell.property
-                    )));
-                }
-            }
-            None => {}
+        let property_id = persisted_property_id(
+            field
+                .metadata
+                .get(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
+                .map(String::as_str),
+            &cell,
+        )?;
+        if property_id != resolved_cell.stable_property_id {
+            return Err(OmniError::manifest(format!(
+                "Blob property '{}.{}' belongs to a different property lifetime at the selected target",
+                cell.type_name, cell.property
+            )));
         }
 
         let (stable_row_id, descriptor) =
@@ -1955,6 +1915,21 @@ pub(crate) fn entity_label(kind: EntityKind) -> &'static str {
     }
 }
 
+fn persisted_property_id(value: Option<&str>, cell: &BlobCell) -> Result<u64> {
+    let id = value.ok_or_else(|| {
+        OmniError::blob_integrity(format!(
+            "Blob property '{}.{}' has no persisted property-lifetime witness at the selected target",
+            cell.type_name, cell.property
+        ))
+    })?;
+    id.parse().map_err(|error| {
+        OmniError::blob_integrity(format!(
+            "Blob property '{}.{}' has invalid persisted stable-property identity: {error}",
+            cell.type_name, cell.property
+        ))
+    })
+}
+
 fn immutable_transaction_witness<'a>(
     transaction_file: Option<&'a str>,
     cell: &BlobCell,
@@ -2048,6 +2023,15 @@ mod tests {
             id: "doc-1".to_string(),
             property: "content".to_string(),
         };
+        assert_blob_integrity(
+            persisted_property_id(None, &cell).unwrap_err(),
+            "no persisted property-lifetime witness",
+        );
+        assert_blob_integrity(
+            persisted_property_id(Some(""), &cell).unwrap_err(),
+            "invalid persisted stable-property identity",
+        );
+        assert_eq!(persisted_property_id(Some("7"), &cell).unwrap(), 7);
         for missing in [None, Some("")] {
             assert_blob_integrity(
                 immutable_transaction_witness(missing, &cell).unwrap_err(),

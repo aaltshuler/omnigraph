@@ -452,9 +452,7 @@ fn check_stored_fields<'a>(
 /// contract, so the column of the declared name may be a dropped property's
 /// (a same-name re-add) and the declared property may sit under an earlier
 /// name (a rename since) or nowhere (an addition since): each refuses like a
-/// type absent at the snapshot. A column written before 0.10 carries no id
-/// and proves no lifetime, so a historical version refuses it, as Blob reads
-/// do. System columns carry no id and resolve by name.
+/// type absent at the snapshot. Only system columns resolve by name alone.
 fn stored_field<'s>(
     stored: &'s Schema,
     expected: &Field,
@@ -476,13 +474,12 @@ fn stored_field<'s>(
             .get(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
         {
             Some(stored_id) if stored_id == declared_id => return Ok(actual),
-            None if contract_covers => return Ok(actual),
-            None => {
+            None if !contract_covers => {
                 return Err(OmniError::manifest(unwitnessed_graph_property_at_snapshot(
                     table, name,
                 )));
             }
-            Some(_) => {}
+            Some(_) | None => {}
         }
     }
     if contract_covers {
@@ -1181,7 +1178,10 @@ mod tests {
         }
 
         let unmarked = Schema::new(vec![marked("note", None)]);
-        assert!(check(&unmarked, true, "note").is_ok());
+        assert!(matches!(
+            check(&unmarked, true, "note"),
+            Err(OmniError::Manifest(ref error)) if error.kind == ManifestErrorKind::Internal
+        ));
         assert_eq!(
             refusal(&unmarked, "note"),
             "property 'note' of node type 'Doc' has no persisted property-lifetime witness at this snapshot"

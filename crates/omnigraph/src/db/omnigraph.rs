@@ -5094,11 +5094,6 @@ fn blob_properties_for_table_key<'a>(
 /// - Every user property carries its stable property id.
 /// - The non-null top-level id field, and no other, is the Lance primary key.
 /// - Schema metadata and other field metadata are kept.
-///
-/// Fields written before 0.10 carry no property id. Append, merge and mutation keep
-/// such a table's schema, and a full overwrite adds the ids. A Blob read accepts a
-/// missing id only on the current table entry. It refuses every older snapshot, because
-/// a Lance field id or position does not identify a property.
 pub(crate) fn fixup_physical_schemas(catalog: &mut Catalog) -> Result<()> {
     let system_columns = catalog.system_columns;
     // Sorted, so that hash order cannot change a DST run.

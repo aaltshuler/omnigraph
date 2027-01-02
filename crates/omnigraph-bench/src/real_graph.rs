@@ -36,7 +36,6 @@ const ROW_HASH_DOMAIN_B: &[u8] = b"omnigraph-logical-row-v1/b\0";
 const TABLE_HASH_DOMAIN: &[u8] = b"omnigraph-logical-table-multiset-v1\0";
 const GRAPH_HASH_DOMAIN: &[u8] = b"omnigraph-logical-graph-multiset-v1\0";
 const MAX_EXPORT_LINE_BYTES: usize = 128 * 1024 * 1024;
-const STABLE_PROPERTY_ID_METADATA_KEY: &str = "omnigraph.stable_property_id";
 
 pub type RealGraphResult<T> = Result<T, RealGraphError>;
 
@@ -420,20 +419,7 @@ fn require_compatible_physical_schema(
                 expected.name()
             )));
         }
-        let mut observed_metadata = observed.metadata().clone();
-        if !observed_metadata.contains_key(STABLE_PROPERTY_ID_METADATA_KEY) {
-            if let Some(stable_id) = expected.metadata().get(STABLE_PROPERTY_ID_METADATA_KEY) {
-                // Supported v6 graphs created before stable property markers
-                // were added lack this one annotation. The engine accepts
-                // those tables by exact pinned version; every other physical
-                // field property and every present marker must still match.
-                observed_metadata.insert(
-                    STABLE_PROPERTY_ID_METADATA_KEY.to_string(),
-                    stable_id.clone(),
-                );
-            }
-        }
-        if &observed_metadata != expected.metadata() {
+        if observed.metadata() != expected.metadata() {
             return Err(RealGraphError::new(format!(
                 "physical metadata for {table_key}.{} differs from the accepted catalog",
                 expected.name()
@@ -811,7 +797,7 @@ mod tests {
         let mut name_metadata = std::collections::HashMap::new();
         if let Some(stable_property_id) = stable_property_id {
             name_metadata.insert(
-                STABLE_PROPERTY_ID_METADATA_KEY.to_string(),
+                "omnigraph.stable_property_id".to_string(),
                 stable_property_id.to_string(),
             );
         }
@@ -822,26 +808,22 @@ mod tests {
     }
 
     #[test]
-    fn physical_schema_allows_only_absent_legacy_stable_property_marker() {
+    fn physical_schema_requires_the_accepted_property_and_primary_key_markers() {
         let expected = physical_schema(Some("42"), true);
-        let legacy = physical_schema(None, true);
-        require_compatible_physical_schema("node:Person", &expected, &legacy).unwrap();
-
-        let wrong_stable_id = physical_schema(Some("41"), true);
-        assert!(
-            require_compatible_physical_schema("node:Person", &expected, &wrong_stable_id)
+        require_compatible_physical_schema("node:Person", &expected, &expected).unwrap();
+        for (observed, field) in [
+            (physical_schema(None, true), "name"),
+            (physical_schema(Some("41"), true), "name"),
+            (physical_schema(Some("42"), false), "id"),
+        ] {
+            let error = require_compatible_physical_schema("node:Person", &expected, &observed)
                 .unwrap_err()
-                .to_string()
-                .contains("physical metadata")
-        );
-
-        let missing_primary_key = physical_schema(None, false);
-        assert!(
-            require_compatible_physical_schema("node:Person", &expected, &missing_primary_key)
-                .unwrap_err()
-                .to_string()
-                .contains("physical metadata")
-        );
+                .to_string();
+            assert!(
+                error.contains(&format!("physical metadata for node:Person.{field}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -5449,9 +5449,8 @@ impl TableStore {
     /// - A target column maps to the dataset column it is renamed from, or to the one
     ///   of its own name. It keeps that column's field id, type and metadata (the
     ///   unenforced primary key and the Blob-v2 extension included), so the data files
-    ///   and indexes that reference the id keep serving it. Only its name and its
-    ///   `omnigraph.stable_property_id` marker follow the target, and a marker that
-    ///   names another property refuses.
+    ///   and indexes that reference the id keep serving it. The name can change,
+    ///   but the persisted property identity must already match the target.
     /// - Any other target column is new. It must be nullable, and it takes a field id
     ///   above every id the table's data files still reference
     ///   (`Manifest::max_field_id`), so a fragment that lacks it reads it as null.
@@ -5535,39 +5534,27 @@ impl TableStore {
                 field.name = name.to_string();
                 renamed = true;
             }
-            match target_field
-                .metadata()
-                .get(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
-            {
-                Some(property_id) => {
-                    match field
-                        .metadata
-                        .get(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
-                    {
-                        Some(existing_id) if existing_id != property_id => {
-                            return Err(OmniError::manifest_internal(format!(
-                                "column '{source}' carries property identity {existing_id}, not {property_id}"
-                            )));
-                        }
-                        Some(_) => {}
-                        None => {
-                            field.metadata.insert(
-                                crate::db::STABLE_PROPERTY_ID_METADATA_KEY.to_string(),
-                                property_id.clone(),
-                            );
-                        }
-                    }
+            let marker = crate::db::STABLE_PROPERTY_ID_METADATA_KEY;
+            match (
+                existing.metadata.get(marker),
+                target_field.metadata().get(marker),
+            ) {
+                (Some(existing_id), Some(property_id)) if existing_id != property_id => {
+                    return Err(OmniError::manifest_internal(format!(
+                        "column '{source}' carries property identity {existing_id}, not {property_id}"
+                    )));
                 }
-                None => {
-                    if field
-                        .metadata
-                        .contains_key(crate::db::STABLE_PROPERTY_ID_METADATA_KEY)
-                    {
-                        return Err(OmniError::manifest_internal(format!(
-                            "column '{source}' carries a property identity its target '{name}' lacks"
-                        )));
-                    }
+                (None, Some(_)) => {
+                    return Err(OmniError::manifest_internal(format!(
+                        "column '{source}' lacks property identity"
+                    )));
                 }
+                (Some(_), None) => {
+                    return Err(OmniError::manifest_internal(format!(
+                        "column '{source}' carries a property identity its target '{name}' lacks"
+                    )));
+                }
+                _ => {}
             }
             fields.push(field);
         }

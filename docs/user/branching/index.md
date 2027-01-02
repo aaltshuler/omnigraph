@@ -321,9 +321,9 @@ since the commit, renamed since, or dropped and re-added with the same name is
 refused at that commit, naming the property, rather than answering with null or
 with the dropped property's values. A whole-node `return { $p }` reads every
 current property, so it is refused at commits made before a property was added.
-Table data written before v0.10 records no property identity, so a commit that
-reads such data refuses its properties too, unless that data is still the
-table's current version.
+A property needs its stored identity even at the current head. If the column
+lacks that identity, reads and schema changes that retain it fail. Rebuild from
+a trusted source instead of assigning an identity by name.
 
 Historical reads can eventually fail after destructive cleanup removes the
 versions that commit needs. Branch deletion can likewise end access to branch-only history.
